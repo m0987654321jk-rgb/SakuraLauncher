@@ -1,0 +1,890 @@
+import gzip, hashlib, io, json, math, os, queue, random, re, shutil, struct, subprocess, sys, threading, time, urllib.parse, urllib.request, uuid, zipfile
+from pathlib import Path
+from tkinter import filedialog, messagebox
+import customtkinter as ctk
+from PIL import Image
+import minecraft_launcher_lib as mll
+
+APP, VERSION = "Sakura Launcher", "2.1"
+PINK, PINK2, BG, PANEL, PANEL2, TXT, MUTED = "#ff6fa5", "#ff4f93", "#120d19", "#1c1526", "#271e35", "#f3eaf8", "#9a8fa8"
+BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
+MODS_SRC = BASE / "mods"
+BOOT_DIR = Path(os.environ.get("APPDATA", Path.home())) / ".sakura-launcher"
+BOOT = BOOT_DIR / "boot.json"
+BOOT_DIR.mkdir(parents=True, exist_ok=True)
+UA = {"User-Agent": "SakuraLauncher/2.1 (minecraft launcher)"}
+ctk.set_appearance_mode("dark")
+
+def rj(path, default):
+    try: return json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception: return default
+
+def http_json(url):
+    return json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25).read())
+
+def http_get(url):
+    return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60).read()
+
+def offline_uuid(nick):
+    h = bytearray(hashlib.md5(("OfflinePlayer:" + nick).encode()).digest())
+    h[6] = (h[6] & 0x0F) | 0x30; h[8] = (h[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(h)))
+
+def slug(s): return re.sub(r"[^\w\-]+", "_", s.strip()) or "instance"
+
+def mod_target_mc(jar):
+    try:
+        with zipfile.ZipFile(jar) as z:
+            d = json.loads(z.read("fabric.mod.json")).get("depends", {}).get("minecraft", "")
+            return d if isinstance(d, str) else None
+    except Exception: return None
+
+def img(name, size):
+    return ctk.CTkImage(Image.open(BASE / "assets" / name), size=size)
+
+def mix(c1, c2, t):
+    try:
+        a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]; b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(int(a[k] + (b[k] - a[k]) * t) for k in range(3))
+    except Exception: return c1
+
+class Btn(ctk.CTkButton):
+    """Кнопка с плавным (анимированным) наведением."""
+    _sk0, _sk1, _sk_t, _sk_tg, _sk_run = PINK, PANEL2, 0.0, 0.0, False
+    def __init__(self, master, **kw):
+        h = kw.pop("hover_color", PANEL2); c = kw.get("fg_color", PINK)
+        c = PANEL if c == "transparent" else c
+        kw["fg_color"] = c; kw["hover"] = False
+        super().__init__(master, **kw)
+        self._sk0, self._sk1 = c, h
+        self.bind("<Enter>", lambda e: self._sk_go(1.0)); self.bind("<Leave>", lambda e: self._sk_go(0.0))
+    def configure(self, require_redraw=False, **kw):
+        if "hover_color" in kw: self._sk1 = kw.pop("hover_color")
+        if "fg_color" in kw:
+            self._sk0 = PANEL if kw["fg_color"] == "transparent" else kw["fg_color"]; kw["fg_color"] = mix(self._sk0, self._sk1, self._sk_t)
+        super().configure(require_redraw=require_redraw, **kw)
+    def set_base(self, c, h=None):
+        if h: self._sk1 = h
+        self.configure(fg_color=c)
+    def _sk_go(self, tg):
+        try:
+            if str(self.cget("state")) == "disabled": return
+        except Exception: return
+        self._sk_tg = tg
+        if not self._sk_run: self._sk_run = True; self._sk_step()
+    def _sk_step(self):
+        d = self._sk_tg - self._sk_t
+        if abs(d) < 0.06: self._sk_t = self._sk_tg; self._sk_run = False
+        else: self._sk_t += d * 0.4
+        try: super().configure(fg_color=mix(self._sk0, self._sk1, self._sk_t))
+        except Exception: self._sk_run = False; return
+        if self._sk_run: self.after(16, self._sk_step)
+
+def fmt_size(n):
+    return f"{n / 1073741824:.2f} ГБ" if n > 1073741824 else f"{n / 1048576:.0f} МБ"
+
+def dir_size(p):
+    t = 0
+    for r, _, fs in os.walk(p):
+        for f in fs:
+            try: t += os.path.getsize(os.path.join(r, f))
+            except OSError: pass
+    return t
+
+def nbt_parse(b):
+    pos = [0]
+    def rd(fmt):
+        v = struct.unpack_from(fmt, b, pos[0])[0]; pos[0] += struct.calcsize(fmt); return v
+    def rstr():
+        n = rd(">H"); s = b[pos[0]:pos[0] + n].decode("utf-8", "replace"); pos[0] += n; return s
+    def tag(t):
+        if t == 1: return rd(">b")
+        if t == 2: return rd(">h")
+        if t == 3: return rd(">i")
+        if t == 4: return rd(">q")
+        if t == 5: return rd(">f")
+        if t == 6: return rd(">d")
+        if t == 7: n = rd(">i"); pos[0] += n; return None
+        if t == 8: return rstr()
+        if t == 9:
+            it = rd(">b"); n = rd(">i"); return [tag(it) for _ in range(n)]
+        if t == 10:
+            d = {}
+            while True:
+                tt = rd(">b")
+                if tt == 0: return d
+                k = rstr(); d[k] = tag(tt)
+        if t == 11: n = rd(">i"); pos[0] += 4 * n; return None
+        if t == 12: n = rd(">i"); pos[0] += 8 * n; return None
+    rd(">b"); rstr(); return tag(10)
+
+MODES = {0: "Выживание", 1: "Творческий", 2: "Приключение", 3: "Наблюдатель"}
+def world_info(w):
+    r = {"path": w, "name": w.name, "mode": "", "ver": "", "last": w.stat().st_mtime, "size": dir_size(w), "icon": (w / "icon.png") if (w / "icon.png").exists() else None}
+    try:
+        with gzip.open(w / "level.dat") as f: d = nbt_parse(f.read())
+        d = d.get("Data", d); r["name"] = d.get("LevelName") or w.name; r["mode"] = MODES.get(d.get("GameType"), "")
+        r["ver"] = (d.get("Version") or {}).get("Name", ""); lp = d.get("LastPlayed")
+        if lp: r["last"] = lp / 1000
+    except Exception: pass
+    return r
+
+def mod_info(f):
+    fb = f.name.replace(".disabled", "").replace(".jar", "")
+    try:
+        with zipfile.ZipFile(f) as z:
+            names = z.namelist()
+            if "fabric.mod.json" in names:
+                j = json.loads(z.read("fabric.mod.json"), strict=False)
+                return j.get("name") or j.get("id") or fb, str(j.get("version", "")), j.get("description") or ""
+            for t in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
+                if t in names:
+                    s = z.read(t).decode("utf-8", "replace")
+                    def g(k):
+                        m = re.search(k + r'\s*=\s*"(.*?)"', s)
+                        return m.group(1) if m else ""
+                    m = re.search(r"description\s*=\s*(?:'''|\"\"\")(.*?)(?:'''|\"\"\")", s, re.S)
+                    v = g("version"); v = "" if "$" in v else v
+                    return g("displayName") or fb, v, (m.group(1).strip() if m else g("description"))
+    except Exception: pass
+    return fb, "", ""
+
+ADJ = ["Sakura", "Neon", "Shadow", "Frost", "Cosmic", "Pixel", "Silent", "Crimson", "Lunar", "Turbo", "Mystic", "Ninja", "Golden", "Storm"]
+NOUN = ["Fox", "Wolf", "Neko", "Ronin", "Dragon", "Blade", "Panda", "Ghost", "Raven", "Samurai", "Knight", "Cat", "Tiger", "Phoenix"]
+def gen_nick():
+    return (random.choice(ADJ) + random.choice(NOUN) + (str(random.randint(1, 99)) if random.random() < .6 else ""))[:16]
+
+class Store:
+    def __init__(self):
+        boot = rj(BOOT, {})
+        self.data = Path(boot.get("data_dir") or BOOT_DIR)
+        self.reload()
+    def reload(self):
+        self.data.mkdir(parents=True, exist_ok=True)
+        self.mc = self.data / "minecraft"; self.inst_dir = self.data / "instances"
+        self.cfg = {"accounts": ["Player"], "account": "Player", "ram": 4, "java": "", "hide": False, "snapshots": False, "selected": "", "name": "", "tour": False}
+        self.cfg.update(rj(self.data / "config.json", {}))
+        self.instances = rj(self.data / "instances.json", [])
+        if not self.instances:
+            self.instances = [{"name": "Sakura 26.3", "mc": "26.3", "loader": "Fabric", "ram": 0, "inject": True}]
+    def save(self):
+        (self.data / "config.json").write_text(json.dumps(self.cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+        (self.data / "instances.json").write_text(json.dumps(self.instances, ensure_ascii=False, indent=1), encoding="utf-8")
+    def inst(self, name): return next((i for i in self.instances if i["name"] == name), None)
+    def path(self, inst): return self.inst_dir / slug(inst["name"])
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.S = Store(); self.title(f"{APP} {VERSION}"); self.configure(fg_color=BG); self.minsize(1280, 720)
+        try: self.iconbitmap(str(BASE / "assets" / "icon.ico"))
+        except Exception: pass
+        self.geometry("1280x760"); self.after(60, self.maximize); self.bind("<F11>", self.toggle_fs); self.fs = False
+        self._q = queue.Queue(); self.after(25, self._poll); self.versions = []; self.busy = False; self.maxv = 1; self.icons = {}
+        self.build_ui(); self.show("play")
+        if not self.S.cfg.get("name"): self.after(250, self.start_onboarding)
+        threading.Thread(target=self.load_versions, daemon=True).start()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+    def maximize(self):
+        try: self.state("zoomed")
+        except Exception:
+            try: self.attributes("-zoomed", True)
+            except Exception: pass
+    def toggle_fs(self, _=None):
+        self.fs = not self.fs; self.attributes("-fullscreen", self.fs)
+    def close(self): self.S.save(); self.destroy()
+    def ui(self, fn): self._q.put(fn)   # потокобезопасно: UI трогает только главный поток
+    def _poll(self):
+        try:
+            for _ in range(60):
+                self._q.get_nowait()()
+        except queue.Empty: pass
+        except Exception as e: print('ui error:', e)
+        self.after(25, self._poll)
+
+    # ------------------------------------------------ layout
+    def build_ui(self):
+        side = ctk.CTkFrame(self, width=250, fg_color=PANEL, corner_radius=0); side.pack(side="left", fill="y"); side.pack_propagate(False)
+        ctk.CTkLabel(side, text="", image=img("logo.png", (96, 96))).pack(pady=(26, 0))
+        ctk.CTkLabel(side, text="SAKURA", font=("Segoe UI", 28, "bold"), text_color=PINK).pack()
+        ctk.CTkLabel(side, text=f"L A U N C H E R   {VERSION}", font=("Segoe UI", 10), text_color=MUTED).pack(pady=(0, 24))
+        self.nav = {}
+        for key, label in [("play", "🎮  Играть"), ("inst", "📦  Сборки"), ("mods", "🧩  Моды"), ("gal", "🖼  Галерея"), ("worlds", "🌍  Миры"), ("tools", "🛠  Инструменты"), ("log", "📜  Консоль"), ("set", "⚙  Настройки")]:
+            b = Btn(side, text=label, anchor="w", height=44, corner_radius=12, font=("Segoe UI", 15), fg_color=PANEL, hover_color=PANEL2, text_color=TXT, command=lambda k=key: self.show(k))
+            b.pack(fill="x", padx=14, pady=3); self.nav[key] = b
+        ctk.CTkLabel(side, text="Аккаунт (оффлайн)", text_color=MUTED, font=("Segoe UI", 11)).pack(side="bottom", anchor="w", padx=20, pady=(0, 4))
+        self.acc = ctk.CTkComboBox(side, values=self.S.cfg["accounts"], height=38, corner_radius=10, button_color=PINK, command=self.set_account)
+        self.acc.set(self.S.cfg["account"]); self.acc.pack(side="bottom", fill="x", padx=14, pady=(0, 2))
+        Btn(side, text="🎲  Новый ник", height=34, corner_radius=10, font=("Segoe UI", 12), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.dlg_nicks).pack(side="bottom", fill="x", padx=14, pady=(0, 8))
+        self.area = ctk.CTkFrame(self, fg_color="transparent"); self.area.pack(side="right", fill="both", expand=True)
+        self.pages = {k: ctk.CTkFrame(self.area, fg_color=BG, corner_radius=0) for k in self.nav}
+        self.build_play(); self.build_inst(); self.build_mods(); self.build_gal(); self.build_worlds(); self.build_tools(); self.build_log(); self.build_settings()
+        self.refreshers = {"play": self.refresh_play, "inst": self.refresh_inst, "mods": self.refresh_mods, "gal": self.refresh_gal, "worlds": self.refresh_worlds, "tools": lambda: None, "log": lambda: None, "set": self.refresh_settings}
+
+    def show(self, key):
+        self._tok = getattr(self, "_tok", 0) + 1; tok = self._tok
+        for k, p in self.pages.items():
+            self.nav[k].set_base(PINK2 if k == key else PANEL, "#ff7db3" if k == key else PANEL2)
+            if k != key: p.place_forget()
+        page = self.pages[key]; page.place(relx=0.03, rely=0, relwidth=1, relheight=1); page.lift()
+        def step(n=0):
+            if tok != self._tok: return
+            page.place(relx=0.03 * (1 - n / 9) ** 3, rely=0, relwidth=1, relheight=1)
+            if n < 9: self.after(14, lambda: step(n + 1))
+            else: self.refreshers[key]()
+        step()
+
+    def set_account(self, v): self.S.cfg["account"] = v; self.S.save()
+
+    def header(self, page, title, sub=""):
+        h = ctk.CTkFrame(page, fg_color="transparent"); h.pack(fill="x", padx=36, pady=(28, 10))
+        ctk.CTkLabel(h, text=title, font=("Segoe UI", 30, "bold"), text_color=TXT).pack(anchor="w")
+        if sub: ctk.CTkLabel(h, text=sub, text_color=MUTED).pack(anchor="w")
+        return h
+
+    def btn(self, parent, text, cmd, w=None, kind="main", **kw):
+        colors = {"main": (PINK, PINK2, "#1a0f18"), "dark": (PANEL2, "#3a2f49", TXT), "red": ("#5a2236", "#8a2f50", TXT)}[kind]
+        a = dict(text=text, command=cmd, corner_radius=12, height=38, fg_color=colors[0], hover_color=colors[1], text_color=colors[2], font=("Segoe UI", 13, "bold"))
+        if w: a["width"] = w
+        a.update(kw); return Btn(parent, **a)
+
+    # ------------------------------------------------ play page
+    def build_play(self):
+        p = self.pages["play"]
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        ctk.CTkLabel(p, text="", image=ctk.CTkImage(Image.open(BASE / "assets" / "bg.jpg"), size=(sw, sh))).place(x=0, y=0)
+        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color="#3a2550", width=540, height=450); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
+        self.hello = ctk.CTkLabel(hero, text="", text_color=PINK, font=("Segoe UI", 14, "bold")); self.hello.pack(pady=(16, 0))
+        ctk.CTkLabel(hero, text="", image=img("logo.png", (100, 100))).pack()
+        self.play_title = ctk.CTkLabel(hero, text="", font=("Segoe UI", 28, "bold"), text_color=TXT); self.play_title.pack()
+        self.play_sub = ctk.CTkLabel(hero, text="", text_color=MUTED); self.play_sub.pack(pady=(0, 10))
+        self.play_sel = ctk.CTkComboBox(hero, values=[""], width=360, height=42, corner_radius=12, button_color=PINK, command=self.pick_inst); self.play_sel.pack(pady=4)
+        self.play_btn = Btn(hero, text="▶   ИГРАТЬ", width=360, height=68, corner_radius=18, font=("Segoe UI", 26, "bold"), fg_color=PINK, hover_color="#ff9cc2", text_color="#1a0f18", command=self.play)
+        self.play_btn.pack(pady=(14, 8))
+        self.bar = ctk.CTkProgressBar(hero, width=360, height=10, progress_color=PINK); self.bar.set(0); self.bar.pack(pady=4)
+        self.status = ctk.CTkLabel(hero, text="Готов к запуску", text_color=MUTED); self.status.pack()
+        panel = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color="#3a2550", width=400, height=560); panel.place(relx=0.76, rely=0.5, anchor="center"); panel.pack_propagate(False)
+        ctk.CTkLabel(panel, text="⚡ Быстрая информация", font=("Segoe UI", 18, "bold"), text_color=TXT).pack(anchor="w", padx=22, pady=(18, 6))
+        grid = ctk.CTkFrame(panel, fg_color="transparent"); grid.pack(fill="x", padx=22); grid.grid_columnconfigure(1, weight=1)
+        self.info_vals = {}
+        for r, (k, label) in enumerate([("ver", "Версия Minecraft"), ("ld", "Загрузчик"), ("ram", "Память"), ("mods", "Моды"), ("worlds", "Миры"), ("shots", "Скриншоты"), ("size", "Размер сборки"), ("sak", "Мод Sakura"), ("last", "Последний запуск")]):
+            ctk.CTkLabel(grid, text=label, text_color=MUTED, anchor="w").grid(row=r, column=0, sticky="w", pady=2)
+            v = ctk.CTkLabel(grid, text="…", text_color=TXT, anchor="e", font=("Segoe UI", 13, "bold")); v.grid(row=r, column=1, sticky="e", padx=(14, 0)); self.info_vals[k] = v
+        ctk.CTkLabel(panel, text="🧩 Что установлено и зачем", font=("Segoe UI", 16, "bold"), text_color=TXT).pack(anchor="w", padx=22, pady=(16, 4))
+        self.info_mods = ctk.CTkFrame(panel, fg_color="transparent"); self.info_mods.pack(fill="both", expand=True, padx=22, pady=(0, 14))
+    def refresh_play(self):
+        names = [i["name"] for i in self.S.instances]; sel = self.S.cfg["selected"] if self.S.cfg["selected"] in names else names[0]
+        self.hello.configure(text=f'Привет, {self.S.cfg["name"]}! 👋' if self.S.cfg.get("name") else ""); self.play_sel.configure(values=names); self.play_sel.set(sel); self.pick_inst(sel)
+    def pick_inst(self, name):
+        self.S.cfg["selected"] = name; i = self.S.inst(name)
+        if i: self.play_title.configure(text=i["name"]); self.play_sub.configure(text=f'Minecraft {i["mc"]}  •  {i["loader"]}'); self.refresh_info()
+    def refresh_info(self):
+        i = self.cur_inst(); gd = self.S.path(i)
+        def work():
+            md = gd / "mods"; mods = sorted(md.glob("*.jar")) if md.exists() else []
+            nw = len([d for d in (gd / "saves").iterdir() if d.is_dir()]) if (gd / "saves").exists() else 0
+            ns = len(list((gd / "screenshots").glob("*.png"))) if (gd / "screenshots").exists() else 0
+            rows = [mod_info(m) for m in mods[:5]]
+            self.ui(lambda: self.apply_info(i, len(mods), nw, ns, dir_size(gd) if gd.exists() else 0, rows))
+        threading.Thread(target=work, daemon=True).start()
+    def apply_info(self, i, nm, nw, ns, size, rows):
+        if i["name"] != self.cur_inst()["name"]: return
+        if i["loader"] != "Fabric": sak = "только Fabric"
+        elif not i.get("inject"): sak = "выключен"
+        else:
+            jars = list(MODS_SRC.glob("*.jar")); req = mod_target_mc(jars[0]) if jars else None
+            sak = "✔ подключится" if not req or req.strip().lstrip("=") == i["mc"] else f"⏸ нужна {req}"
+        last = time.strftime("%d.%m.%Y %H:%M", time.localtime(i["last"])) if i.get("last") else "ещё не запускали"
+        vals = {"ver": i["mc"], "ld": i["loader"], "ram": f'{i.get("ram") or self.S.cfg["ram"]} ГБ', "mods": nm, "worlds": nw, "shots": ns, "size": fmt_size(size), "sak": sak, "last": last}
+        for k, v in vals.items(): self.info_vals[k].configure(text=str(v))
+        for w in self.info_mods.winfo_children(): w.destroy()
+        if not rows: ctk.CTkLabel(self.info_mods, text="Модов пока нет — загляни во вкладку «Моды»", text_color=MUTED, wraplength=330, justify="left").pack(anchor="w")
+        for n, v, d in rows:
+            ctk.CTkLabel(self.info_mods, text=f"{n}  {v}".strip(), text_color=TXT, font=("Segoe UI", 13, "bold"), anchor="w").pack(anchor="w")
+            ctk.CTkLabel(self.info_mods, text=(d.replace("\n", " ")[:62] + "…") if len(d) > 62 else (d or "—"), text_color=MUTED, font=("Segoe UI", 11), anchor="w").pack(anchor="w", pady=(0, 5))
+
+    # ------------------------------------------------ gallery
+    def combo_fill(self, cb):
+        names = [i["name"] for i in self.S.instances]; sel = self.S.cfg["selected"] if self.S.cfg["selected"] in names else names[0]
+        cb.configure(values=names); cb.set(sel)
+    def build_gal(self):
+        p = self.pages["gal"]; self.header(p, "Галерея", "Твои скриншоты прямо в лаунчере (F2 в игре)")
+        bar = ctk.CTkFrame(p, fg_color="transparent"); bar.pack(fill="x", padx=36)
+        self.gal_inst = ctk.CTkComboBox(bar, values=[""], width=260, height=40, button_color=PINK, command=lambda v: self.load_gal()); self.gal_inst.pack(side="left")
+        self.gal_info = ctk.CTkLabel(bar, text="", text_color=MUTED); self.gal_info.pack(side="left", padx=16)
+        self.btn(bar, "📁 Папка", lambda: self.open_dir(self.S.path(self.S.inst(self.gal_inst.get())) / "screenshots"), w=100, kind="dark").pack(side="right")
+        self.gal = ctk.CTkScrollableFrame(p, fg_color="transparent"); self.gal.pack(fill="both", expand=True, padx=26, pady=12)
+        for c in range(4): self.gal.grid_columnconfigure(c, weight=1)
+    def refresh_gal(self): self.combo_fill(self.gal_inst); self.load_gal()
+    def load_gal(self):
+        i = self.S.inst(self.gal_inst.get()); self._gtok = getattr(self, "_gtok", 0) + 1; tok = self._gtok
+        for w in self.gal.winfo_children(): w.destroy()
+        d = self.S.path(i) / "screenshots"
+        files = sorted(d.glob("*.png"), key=lambda f: f.stat().st_mtime, reverse=True) if d.exists() else []
+        self.gal_info.configure(text=f"{len(files)} шт.")
+        if not files:
+            ctk.CTkLabel(self.gal, text="Скриншотов пока нет. Нажми F2 в игре 📸", text_color=MUTED, font=("Segoe UI", 15)).grid(row=0, column=0, columnspan=4, pady=60); return
+        shown = files[:48]; labels = []
+        for n, f in enumerate(shown):
+            l = ctk.CTkLabel(self.gal, text="…", width=300, height=170, fg_color=PANEL, corner_radius=12, text_color=MUTED)
+            l.grid(row=n // 4, column=n % 4, padx=6, pady=6); l.bind("<Button-1>", lambda e, k=n: self.view_shot(shown, k)); labels.append(l)
+        def work():
+            for l, f in zip(labels, shown):
+                if tok != self._gtok: return
+                try: im = Image.open(f).convert("RGB"); im.thumbnail((300, 170))
+                except Exception: continue
+                def put(l=l, im=im):
+                    try:
+                        if tok == self._gtok: l.configure(image=ctk.CTkImage(im, size=im.size), text="")
+                    except Exception: pass
+                self.ui(put)
+        threading.Thread(target=work, daemon=True).start()
+    def view_shot(self, files, idx):
+        d = ctk.CTkToplevel(self); d.title("Скриншот"); d.configure(fg_color=BG); d.geometry("1100x720"); d.after(150, d.focus)
+        lbl = ctk.CTkLabel(d, text=""); lbl.pack(fill="both", expand=True, padx=10, pady=10)
+        info = ctk.CTkLabel(d, text="", text_color=MUTED); info.pack()
+        st = {"i": idx}
+        def draw():
+            f = files[st["i"]]
+            try: im = Image.open(f); im.thumbnail((1060, 600)); lbl.configure(image=ctk.CTkImage(im, size=im.size), text="")
+            except Exception: lbl.configure(text="Не удалось открыть", image=None)
+            info.configure(text=f"{f.name}   ({st['i'] + 1}/{len(files)})")
+        def go(dl): st["i"] = (st["i"] + dl) % len(files); draw()
+        def rm():
+            if not messagebox.askyesno(APP, "Удалить скриншот?", parent=d): return
+            files.pop(st["i"]).unlink(missing_ok=True)
+            if not files: d.destroy(); self.load_gal(); return
+            st["i"] %= len(files); draw(); self.load_gal()
+        row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=10)
+        self.btn(row, "◀", lambda: go(-1), w=60, kind="dark").pack(side="left", padx=4)
+        self.btn(row, "📁 В папке", lambda: self.open_dir(files[st["i"]].parent), w=120, kind="dark").pack(side="left", padx=4)
+        self.btn(row, "🗑 Удалить", rm, w=120, kind="red").pack(side="left", padx=4)
+        self.btn(row, "▶", lambda: go(1), w=60, kind="dark").pack(side="left", padx=4)
+        d.bind("<Left>", lambda e: go(-1)); d.bind("<Right>", lambda e: go(1)); d.bind("<Escape>", lambda e: d.destroy()); draw()
+
+    # ------------------------------------------------ worlds
+    def build_worlds(self):
+        p = self.pages["worlds"]; self.header(p, "Миры", "Все сохранения: режим, версия, размер, бэкап в один клик")
+        bar = ctk.CTkFrame(p, fg_color="transparent"); bar.pack(fill="x", padx=36)
+        self.wd_inst = ctk.CTkComboBox(bar, values=[""], width=260, height=40, button_color=PINK, command=lambda v: self.load_worlds()); self.wd_inst.pack(side="left")
+        self.btn(bar, "📁 Папка миров", lambda: self.open_dir(self.S.path(self.S.inst(self.wd_inst.get())) / "saves"), w=140, kind="dark").pack(side="right")
+        self.wd = ctk.CTkScrollableFrame(p, fg_color="transparent"); self.wd.pack(fill="both", expand=True, padx=26, pady=12)
+    def refresh_worlds(self): self.combo_fill(self.wd_inst); self.load_worlds()
+    def load_worlds(self):
+        i = self.S.inst(self.wd_inst.get()); self._wtok = getattr(self, "_wtok", 0) + 1; tok = self._wtok
+        for w in self.wd.winfo_children(): w.destroy()
+        ctk.CTkLabel(self.wd, text="Загрузка…", text_color=MUTED).pack(pady=40)
+        def work():
+            d = self.S.path(i) / "saves"; res = []
+            if d.exists():
+                for w in sorted(d.iterdir()):
+                    if w.is_dir(): res.append(world_info(w))
+            self.ui(lambda: tok == self._wtok and self.show_worlds(i, res))
+        threading.Thread(target=work, daemon=True).start()
+    def show_worlds(self, inst, res):
+        for w in self.wd.winfo_children(): w.destroy()
+        if not res: return ctk.CTkLabel(self.wd, text="Миров пока нет — создай первый в игре 🌍", text_color=MUTED, font=("Segoe UI", 15)).pack(pady=60)
+        for r in sorted(res, key=lambda x: -x["last"]):
+            c = ctk.CTkFrame(self.wd, fg_color=PANEL, corner_radius=16); c.pack(fill="x", pady=5, padx=6)
+            ic = ctk.CTkLabel(c, text="🌍", width=64, font=("Segoe UI", 30))
+            if r["icon"]:
+                try: ic = ctk.CTkLabel(c, text="", image=ctk.CTkImage(Image.open(r["icon"]), size=(64, 64)))
+                except Exception: pass
+            ic.pack(side="left", padx=14, pady=12)
+            t = ctk.CTkFrame(c, fg_color="transparent"); t.pack(side="left", fill="y", pady=12)
+            ctk.CTkLabel(t, text=r["name"], font=("Segoe UI", 17, "bold"), text_color=TXT).pack(anchor="w")
+            det = " • ".join(x for x in [r["mode"], r["ver"], fmt_size(r["size"]), "сыграно " + time.strftime("%d.%m.%Y %H:%M", time.localtime(r["last"]))] if x)
+            ctk.CTkLabel(t, text=det, text_color=MUTED).pack(anchor="w")
+            b = ctk.CTkFrame(c, fg_color="transparent"); b.pack(side="right", padx=14)
+            self.btn(b, "📁", lambda x=r: self.open_dir(x["path"]), w=44, kind="dark").pack(side="left", padx=3)
+            self.btn(b, "💾 Бэкап", lambda x=r: self.backup_world(inst, x), w=100, kind="dark").pack(side="left", padx=3)
+            self.btn(b, "🗑", lambda x=r: self.delete_world(x), w=44, kind="red").pack(side="left", padx=3)
+    def backup_world(self, inst, r):
+        def work():
+            bd = self.S.path(inst) / "backups"; bd.mkdir(parents=True, exist_ok=True)
+            dst = bd / f'{r["path"].name}_{time.strftime("%Y%m%d_%H%M%S")}.zip'
+            with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+                for f in r["path"].rglob("*"):
+                    if f.is_file(): z.write(f, Path(r["path"].name) / f.relative_to(r["path"]))
+            self.ui(lambda: messagebox.showinfo(APP, f"Бэкап готов:\n{dst}"))
+        threading.Thread(target=work, daemon=True).start()
+    def delete_world(self, r):
+        if messagebox.askyesno(APP, f"Удалить мир «{r['name']}» навсегда?"): shutil.rmtree(r["path"], ignore_errors=True); self.load_worlds()
+
+    # ------------------------------------------------ instances page
+    def build_inst(self):
+        p = self.pages["inst"]; h = self.header(p, "Сборки", "Создавай свои версии на Vanilla, Fabric, Forge и Quilt")
+        self.btn(h, "＋ Создать сборку", self.dlg_create, w=200).place(relx=1, rely=0.3, anchor="ne")
+        self.inst_list = ctk.CTkScrollableFrame(p, fg_color="transparent"); self.inst_list.pack(fill="both", expand=True, padx=26, pady=(0, 20))
+    def refresh_inst(self):
+        for w in self.inst_list.winfo_children(): w.destroy()
+        for i in self.S.instances:
+            c = ctk.CTkFrame(self.inst_list, fg_color=PANEL, corner_radius=16); c.pack(fill="x", pady=6, padx=6)
+            ctk.CTkLabel(c, text="", image=img("logo.png", (54, 54))).pack(side="left", padx=16, pady=12)
+            t = ctk.CTkFrame(c, fg_color="transparent"); t.pack(side="left", fill="y", pady=12)
+            ctk.CTkLabel(t, text=i["name"], font=("Segoe UI", 18, "bold"), text_color=TXT).pack(anchor="w")
+            ram = i.get("ram") or self.S.cfg["ram"]
+            ctk.CTkLabel(t, text=f'Minecraft {i["mc"]} • {i["loader"]} • {ram} ГБ' + ("  • мод Sakura" if i.get("inject") else ""), text_color=MUTED).pack(anchor="w")
+            r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(side="right", padx=14)
+            self.btn(r, "▶", lambda n=i["name"]: self.quick_play(n), w=46).pack(side="left", padx=3)
+            self.btn(r, "Изменить", lambda n=i["name"]: self.dlg_create(n), w=90, kind="dark").pack(side="left", padx=3)
+            self.btn(r, "🧩", lambda n=i["name"]: self.goto_mods(n), w=44, kind="dark").pack(side="left", padx=3)
+            self.btn(r, "📁", lambda x=i: self.open_dir(self.S.path(x)), w=44, kind="dark").pack(side="left", padx=3)
+            self.btn(r, "⧉", lambda x=i: self.dup(x), w=44, kind="dark").pack(side="left", padx=3)
+            self.btn(r, "🗑", lambda n=i["name"]: self.delete_inst(n), w=44, kind="red").pack(side="left", padx=3)
+    def quick_play(self, n): self.S.cfg["selected"] = n; self.show("play"); self.play()
+    def goto_mods(self, n): self.S.cfg["selected"] = n; self.show("mods")
+    def open_dir(self, p):
+        p.mkdir(parents=True, exist_ok=True)
+        os.startfile(p) if os.name == "nt" else subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(p)])
+    def dup(self, i):
+        n = dict(i); n["name"] = i["name"] + " копия"; self.S.instances.append(n)
+        src = self.S.path(i)
+        if src.exists(): shutil.copytree(src, self.S.path(n), dirs_exist_ok=True)
+        self.S.save(); self.refresh_inst()
+    def delete_inst(self, name):
+        if len(self.S.instances) < 2: return messagebox.showinfo(APP, "Нужна хотя бы одна сборка.")
+        if messagebox.askyesno(APP, f"Удалить «{name}» вместе с файлами (миры, моды)?"):
+            i = self.S.inst(name); shutil.rmtree(self.S.path(i), ignore_errors=True); self.S.instances.remove(i); self.S.save(); self.refresh_inst()
+
+    def dlg_create(self, edit=None):
+        old = self.S.inst(edit) if edit else None
+        d = ctk.CTkToplevel(self); d.title("Сборка"); d.geometry("520x620"); d.configure(fg_color=PANEL); d.after(120, d.grab_set)
+        def lab(t): ctk.CTkLabel(d, text=t, text_color=MUTED).pack(anchor="w", padx=30, pady=(12, 2))
+        lab("Название"); name = ctk.CTkEntry(d, height=40, corner_radius=10); name.pack(fill="x", padx=30); name.insert(0, old["name"] if old else "Моя сборка")
+        lab("Загрузчик"); loader = ctk.CTkSegmentedButton(d, values=["Vanilla", "Fabric", "Forge", "Quilt"], selected_color=PINK, selected_hover_color=PINK2, unselected_color=PANEL2); loader.set(old["loader"] if old else "Fabric"); loader.pack(fill="x", padx=30)
+        lab("Версия Minecraft")
+        snaps = ctk.CTkSwitch(d, text="Снапшоты", progress_color=PINK)
+        ver = ctk.CTkComboBox(d, values=[""], height=40, corner_radius=10, button_color=PINK); ver.pack(fill="x", padx=30); snaps.pack(anchor="w", padx=30, pady=6)
+        def fill():
+            ids = [v["id"] for v in self.versions if v["type"] == "release" or (snaps.get() and v["type"] == "snapshot")] or ["1.21.4"]
+            ver.configure(values=ids); ver.set(old["mc"] if old else ids[0])
+        snaps.configure(command=fill); fill()
+        lab("Оперативная память (ГБ, 0 = по умолчанию)"); ram = ctk.CTkSlider(d, from_=0, to=24, number_of_steps=24, button_color=PINK, progress_color=PINK); ram.set(old.get("ram", 0) if old else 0); ram.pack(fill="x", padx=30)
+        inj = ctk.CTkSwitch(d, text="Подключать мой мод (Sakura Visuals) — только Fabric", progress_color=PINK); inj.pack(anchor="w", padx=30, pady=14)
+        if not old or old.get("inject"): inj.select()
+        def ok():
+            n = name.get().strip()
+            if not n or (self.S.inst(n) and (not old or n != old["name"])): return messagebox.showwarning(APP, "Введи уникальное название.")
+            data = {"name": n, "mc": ver.get(), "loader": loader.get(), "ram": int(ram.get()), "inject": bool(inj.get())}
+            if old: old.update(data)
+            else: self.S.instances.append(data)
+            self.S.save(); d.destroy(); self.refresh_inst()
+        self.btn(d, "Сохранить" if old else "Создать", ok, height=46).pack(fill="x", padx=30, pady=16)
+
+    # ------------------------------------------------ mods page
+    def build_mods(self):
+        p = self.pages["mods"]; self.header(p, "Моды", "Поиск на Modrinth — моды подбираются под версию и загрузчик выбранной сборки")
+        bar = ctk.CTkFrame(p, fg_color="transparent"); bar.pack(fill="x", padx=36)
+        self.mod_inst = ctk.CTkComboBox(bar, values=[""], width=240, height=40, button_color=PINK, command=lambda v: self.mod_changed()); self.mod_inst.pack(side="left")
+        self.mod_q = ctk.CTkEntry(bar, placeholder_text="Поиск модов… (sodium, iris, jei)", height=40, width=360); self.mod_q.pack(side="left", padx=10); self.mod_q.bind("<Return>", lambda e: self.search_mods())
+        self.btn(bar, "Найти", self.search_mods, w=100).pack(side="left")
+        self.mod_tab = ctk.CTkSegmentedButton(bar, values=["Каталог", "Установлено"], selected_color=PINK, unselected_color=PANEL2, command=lambda v: self.mod_changed()); self.mod_tab.set("Каталог"); self.mod_tab.pack(side="right")
+        self.mod_list = ctk.CTkScrollableFrame(p, fg_color="transparent"); self.mod_list.pack(fill="both", expand=True, padx=26, pady=12)
+    def refresh_mods(self):
+        names = [i["name"] for i in self.S.instances]; sel = self.S.cfg["selected"] if self.S.cfg["selected"] in names else names[0]
+        self.mod_inst.configure(values=names); self.mod_inst.set(sel); self.mod_changed()
+    def cur_mod_inst(self): return self.S.inst(self.mod_inst.get())
+    def mod_changed(self):
+        if self.mod_tab.get() == "Установлено": self.show_installed()
+        else: self.search_mods()
+    def clear_mods(self, msg=""):
+        for w in self.mod_list.winfo_children(): w.destroy()
+        if msg: ctk.CTkLabel(self.mod_list, text=msg, text_color=MUTED, font=("Segoe UI", 15)).pack(pady=40)
+    def search_mods(self):
+        i = self.cur_mod_inst()
+        if i["loader"] == "Vanilla": return self.clear_mods("У Vanilla нет модов — выбери Fabric, Forge или Quilt в настройках сборки.")
+        self.clear_mods("Загрузка…"); q = self.mod_q.get().strip()
+        def work():
+            try:
+                f = json.dumps([["project_type:mod"], [f'versions:{i["mc"]}'], [f'categories:{i["loader"].lower()}']])
+                r = http_json("https://api.modrinth.com/v2/search?" + urllib.parse.urlencode({"query": q, "facets": f, "limit": 25, "index": "relevance" if q else "downloads"}))["hits"]
+                self.ui(lambda: self.show_hits(r, i))
+            except Exception as e:
+                msg = f"Ошибка сети: {e}"; self.ui(lambda: self.clear_mods(msg))
+        threading.Thread(target=work, daemon=True).start()
+    def show_hits(self, hits, inst):
+        self.clear_mods("" if hits else "Ничего не найдено для этой версии.")
+        for h in hits:
+            c = ctk.CTkFrame(self.mod_list, fg_color=PANEL, corner_radius=14); c.pack(fill="x", pady=5, padx=6)
+            ic = ctk.CTkLabel(c, text="🧩", width=56, font=("Segoe UI", 28)); ic.pack(side="left", padx=12, pady=10)
+            if h.get("icon_url"): threading.Thread(target=self.load_icon, args=(h["icon_url"], ic), daemon=True).start()
+            t = ctk.CTkFrame(c, fg_color="transparent"); t.pack(side="left", fill="both", expand=True, pady=8)
+            ctk.CTkLabel(t, text=h["title"], font=("Segoe UI", 16, "bold"), text_color=TXT, anchor="w").pack(anchor="w")
+            ctk.CTkLabel(t, text=h["description"][:110], text_color=MUTED, anchor="w").pack(anchor="w")
+            ctk.CTkLabel(t, text=f'⬇ {h["downloads"]:,}'.replace(",", " "), text_color=PINK, font=("Segoe UI", 11)).pack(anchor="w")
+            b = self.btn(c, "Установить", None, w=120); b.configure(command=lambda x=h, bb=b: self.install_mod(x["project_id"], inst, bb)); b.pack(side="right", padx=14)
+    def load_icon(self, url, label):
+        try:
+            if url not in self.icons: self.icons[url] = Image.open(io.BytesIO(http_get(url))).convert("RGBA")
+            im = ctk.CTkImage(self.icons[url], size=(48, 48)); self.ui(lambda: label.configure(image=im, text=""))
+        except Exception: pass
+    def install_mod(self, pid, inst, button):
+        button.configure(state="disabled", text="…")
+        def work():
+            try:
+                n = self.fetch_mod(pid, inst, set())
+                self.ui(lambda: button.configure(text=f"✔ Готово ({n})", fg_color=PANEL2))
+            except Exception as e:
+                msg = str(e); self.ui(lambda: (button.configure(state="normal", text="Ошибка"), messagebox.showerror(APP, msg)))
+        threading.Thread(target=work, daemon=True).start()
+    def fetch_mod(self, pid, inst, seen):
+        if pid in seen: return 0
+        seen.add(pid); mods = self.S.path(inst) / "mods"; mods.mkdir(parents=True, exist_ok=True)
+        q = urllib.parse.urlencode({"loaders": json.dumps([inst["loader"].lower()]), "game_versions": json.dumps([inst["mc"]])})
+        vs = http_json(f"https://api.modrinth.com/v2/project/{pid}/version?{q}")
+        if not vs: raise RuntimeError("Нет версии мода под эту сборку.")
+        v = vs[0]; f = next((x for x in v["files"] if x.get("primary")), v["files"][0]); n = 0
+        if not (mods / f["filename"]).exists(): (mods / f["filename"]).write_bytes(http_get(f["url"])); n = 1
+        for dep in v.get("dependencies", []):
+            if dep.get("dependency_type") == "required" and dep.get("project_id"):
+                try: n += self.fetch_mod(dep["project_id"], inst, seen)
+                except Exception: pass
+        return n
+    def show_installed(self):
+        i = self.cur_mod_inst(); self.clear_mods(); mods = self.S.path(i) / "mods"
+        files = sorted(list(mods.glob("*.jar")) + list(mods.glob("*.jar.disabled"))) if mods.exists() else []
+        if not files: return self.clear_mods("В этой сборке модов пока нет.")
+        for f in files:
+            if f.name.startswith("_sakura_"): continue
+            on = f.suffix == ".jar"; n, v, d = mod_info(f); c = ctk.CTkFrame(self.mod_list, fg_color=PANEL, corner_radius=12); c.pack(fill="x", pady=4, padx=6)
+            left = ctk.CTkFrame(c, fg_color="transparent"); left.pack(side="left", fill="both", expand=True, padx=16, pady=10)
+            sw = ctk.CTkSwitch(left, text=f"{n}  {v}".strip(), progress_color=PINK, font=("Segoe UI", 14, "bold")); sw.pack(anchor="w")
+            ctk.CTkLabel(left, text=(d.replace("\n", " ")[:120] or "Без описания"), text_color=MUTED, anchor="w").pack(anchor="w", padx=44)
+            if on: sw.select()
+            sw.configure(command=lambda x=f, s=sw: (x.rename(x.with_suffix(".jar.disabled") if s.get() == 0 else x.with_name(x.name.replace(".disabled", ""))), self.show_installed()))
+            self.btn(c, "Удалить", lambda x=f: (x.unlink(), self.show_installed()), w=90, kind="red").pack(side="right", padx=12)
+
+    # ------------------------------------------------ tools page (свои функции)
+    def build_tools(self):
+        p = self.pages["tools"]; self.header(p, "Инструменты", "Фирменные функции Sakura Launcher")
+        g = ctk.CTkFrame(p, fg_color="transparent"); g.pack(fill="both", expand=True, padx=30, pady=(0, 20))
+        tools = [("📤  Экспорт сборки", "Упаковать в ZIP и отправить другу", self.t_export),
+                 ("📥  Импорт сборки", "Распаковать ZIP как новую сборку", self.t_import),
+                 ("🖼  Галерея", "Скриншоты прямо в лаунчере", lambda: self.show("gal")),
+                 ("🌍  Миры", "Список миров, бэкап, удаление", lambda: self.show("worlds")),
+                 ("🎲  Генератор ника", "Крутые ники в один клик", self.dlg_nicks),
+                 ("🚀  Буст FPS", "Sodium, Lithium и др. одной кнопкой", self.t_boost),
+                 ("📋  Отчёт о системе", "Скопировать данные для баг-репорта", self.t_report),
+                 ("🧹  Очистка кэша", "Удалить логи и краш-репорты", self.t_clean),
+                 ("📂  Папка лаунчера", "Открыть данные на диске", lambda: self.open_dir(self.S.data))]
+        for k, (t, d, f) in enumerate(tools):
+            b = Btn(g, text=f"{t}\n\n{d}", command=f, anchor="w", height=120, corner_radius=18, fg_color=PANEL, hover_color="#3a2550", font=("Segoe UI", 15), text_color=TXT)
+            b.grid(row=k // 3, column=k % 3, padx=8, pady=8, sticky="nsew"); g.grid_columnconfigure(k % 3, weight=1); g.grid_rowconfigure(k // 3, weight=1)
+    def cur_inst(self): return self.S.inst(self.S.cfg["selected"]) or self.S.instances[0]
+    def t_export(self):
+        i = self.cur_inst(); dst = filedialog.asksaveasfilename(defaultextension=".zip", initialfile=slug(i["name"]) + ".zip")
+        if not dst: return
+        src = self.S.path(i); src.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("sakura-instance.json", json.dumps(i))
+            for f in src.rglob("*"):
+                if f.is_file(): z.write(f, "files/" + str(f.relative_to(src)))
+        messagebox.showinfo(APP, "Сборка экспортирована!")
+    def t_import(self):
+        src = filedialog.askopenfilename(filetypes=[("ZIP", "*.zip")])
+        if not src: return
+        with zipfile.ZipFile(src) as z:
+            meta = json.loads(z.read("sakura-instance.json")); n = meta["name"]
+            while self.S.inst(n): n += " (импорт)"
+            meta["name"] = n; dst = self.S.path(meta)
+            for m in z.namelist():
+                if m.startswith("files/") and not m.endswith("/"):
+                    t = dst / m[6:]
+                    if dst.resolve() in t.resolve().parents: t.parent.mkdir(parents=True, exist_ok=True); t.write_bytes(z.read(m))
+        self.S.instances.append(meta); self.S.save(); self.show("inst")
+    def dlg_nicks(self):
+        d = ctk.CTkToplevel(self); d.title("Генератор ника"); d.geometry("560x420"); d.configure(fg_color=PANEL); d.after(120, d.grab_set)
+        ctk.CTkLabel(d, text="🎲 Выбери ник", font=("Segoe UI", 22, "bold"), text_color=TXT).pack(pady=(20, 10))
+        g = ctk.CTkFrame(d, fg_color="transparent"); g.pack(fill="both", expand=True, padx=20)
+        def pick(n):
+            if n not in self.S.cfg["accounts"]: self.S.cfg["accounts"].append(n)
+            self.S.cfg["account"] = n; self.acc.configure(values=self.S.cfg["accounts"]); self.acc.set(n); self.S.save(); d.destroy()
+        def fill():
+            for w in g.winfo_children(): w.destroy()
+            for k in range(12):
+                n = gen_nick(); b = self.btn(g, n, lambda x=n: pick(x), kind="dark"); b.grid(row=k // 3, column=k % 3, padx=5, pady=5, sticky="ew"); g.grid_columnconfigure(k % 3, weight=1)
+        fill(); self.btn(d, "🎲 Ещё варианты", fill, height=44).pack(fill="x", padx=30, pady=16)
+    def t_boost(self):
+        i = self.cur_inst()
+        if i["loader"] != "Fabric": return messagebox.showinfo(APP, "Буст FPS работает для сборок на Fabric. Выбери такую сборку на главной.")
+        if not messagebox.askyesno(APP, f"Установить Sodium, Lithium, FerriteCore, EntityCulling и ImmediatelyFast в «{i['name']}»?"): return
+        self.set_status("Ставлю моды для FPS…")
+        def work():
+            ok, bad = [], []
+            for s in ["sodium", "lithium", "ferrite-core", "entityculling", "immediatelyfast"]:
+                try: self.fetch_mod(s, i, set()); ok.append(s)
+                except Exception: bad.append(s)
+            msg = "Установлено: " + (", ".join(ok) or "ничего") + ("\nНет под эту версию: " + ", ".join(bad) if bad else "")
+            self.set_status("Готово"); self.ui(lambda: messagebox.showinfo(APP, msg))
+        threading.Thread(target=work, daemon=True).start()
+    def t_report(self):
+        import platform
+        i = self.cur_inst(); t = f"{APP} {VERSION}\nOS: {platform.platform()}\nPython: {platform.python_version()}\nСборка: {i['name']} | Minecraft {i['mc']} | {i['loader']} | RAM {i.get('ram') or self.S.cfg['ram']} ГБ\nПапка: {self.S.data}"
+        self.clipboard_clear(); self.clipboard_append(t); messagebox.showinfo(APP, "Скопировано в буфер обмена ✔\n\n" + t)
+    def t_clean(self):
+        c = 0
+        for i in self.S.instances:
+            for sub in ("logs", "crash-reports"):
+                p = self.S.path(i) / sub
+                if p.exists(): shutil.rmtree(p, ignore_errors=True); c += 1
+        messagebox.showinfo(APP, f"Очищено папок: {c}")
+
+    # ------------------------------------------------ console
+    def build_log(self):
+        p = self.pages["log"]; self.header(p, "Консоль", "Логи установки и игры")
+        self.logbox = ctk.CTkTextbox(p, fg_color=PANEL, corner_radius=14, font=("Consolas", 12), text_color="#d8cfe4"); self.logbox.pack(fill="both", expand=True, padx=36, pady=(0, 30))
+    def log(self, s): self.ui(lambda: (self.logbox.insert("end", str(s) + "\n"), self.logbox.see("end")))
+
+    # ------------------------------------------------ settings
+    def build_settings(self):
+        p = self.pages["set"]; self.header(p, "Настройки"); box = ctk.CTkScrollableFrame(p, fg_color="transparent"); box.pack(fill="both", expand=True, padx=26)
+        def card(t):
+            c = ctk.CTkFrame(box, fg_color=PANEL, corner_radius=16); c.pack(fill="x", pady=8, padx=10); ctk.CTkLabel(c, text=t, font=("Segoe UI", 17, "bold"), text_color=TXT).pack(anchor="w", padx=20, pady=(14, 4)); return c
+        c = card("💾 Папка лаунчера (любой диск)")
+        self.dir_lbl = ctk.CTkLabel(c, text="", text_color=PINK); self.dir_lbl.pack(anchor="w", padx=20)
+        self.btn(c, "Выбрать другую папку / диск…", self.change_dir, w=280).pack(anchor="w", padx=20, pady=12)
+        c = card("🧠 Оперативная память по умолчанию")
+        self.ram_lbl = ctk.CTkLabel(c, text="", text_color=PINK); self.ram_lbl.pack(anchor="e", padx=20)
+        self.ram_s = ctk.CTkSlider(c, from_=1, to=32, number_of_steps=31, button_color=PINK, progress_color=PINK, command=self.ram_changed); self.ram_s.pack(fill="x", padx=20, pady=(0, 16))
+        c = card("☕ Java (пусто = скачается автоматически)")
+        self.java = ctk.CTkEntry(c, height=38, placeholder_text="C:\\Program Files\\Java\\bin\\javaw.exe"); self.java.pack(fill="x", padx=20, pady=(0, 14))
+        c = card("🎛 Поведение")
+        self.hide = ctk.CTkSwitch(c, text="Сворачивать лаунчер при запуске игры", progress_color=PINK); self.hide.pack(anchor="w", padx=20, pady=(0, 14))
+        self.btn(c, "Полный экран лаунчера (F11)", self.toggle_fs, w=260, kind="dark").pack(anchor="w", padx=20, pady=(0, 14))
+        c = card("👋 Профиль и ярлык")
+        row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(fill="x", padx=20, pady=(0, 6))
+        self.name_e = ctk.CTkEntry(row, width=240, height=38, placeholder_text="Твоё имя"); self.name_e.pack(side="left")
+        self.btn(row, "Показать тур снова", self.start_onboarding, w=190, kind="dark").pack(side="left", padx=8)
+        self.btn(c, "🖥  Добавить ярлык на рабочий стол", self.make_shortcut, w=330).pack(anchor="w", padx=20, pady=(6, 14))
+        c = card("👤 Аккаунты")
+        row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(fill="x", padx=20, pady=(0, 14))
+        self.new_nick = ctk.CTkEntry(row, width=220, height=38, placeholder_text="Новый ник"); self.new_nick.pack(side="left")
+        self.btn(row, "Добавить", self.add_acc, w=100).pack(side="left", padx=8); self.btn(row, "Удалить текущий", self.del_acc, w=150, kind="red").pack(side="left")
+        self.btn(box, "Сохранить настройки", self.save_settings, w=240).pack(anchor="w", padx=10, pady=16)
+    def refresh_settings(self):
+        self.dir_lbl.configure(text=str(self.S.data)); self.name_e.delete(0, "end"); self.name_e.insert(0, self.S.cfg.get("name", "")); self.ram_s.set(self.S.cfg["ram"]); self.ram_changed(self.S.cfg["ram"])
+        self.java.delete(0, "end"); self.java.insert(0, self.S.cfg["java"]); (self.hide.select() if self.S.cfg["hide"] else self.hide.deselect())
+    def ram_changed(self, v): self.ram_lbl.configure(text=f"{int(v)} ГБ")
+    def save_settings(self):
+        self.S.cfg.update(ram=int(self.ram_s.get()), java=self.java.get().strip(), hide=bool(self.hide.get()), name=self.name_e.get().strip()); self.S.save(); self.refresh_play(); messagebox.showinfo(APP, "Сохранено ✔")
+    def add_acc(self):
+        n = re.sub(r"[^A-Za-z0-9_]", "", self.new_nick.get())[:16]
+        if n and n not in self.S.cfg["accounts"]: self.S.cfg["accounts"].append(n)
+        self.S.cfg["account"] = n or self.S.cfg["account"]; self.acc.configure(values=self.S.cfg["accounts"]); self.acc.set(self.S.cfg["account"]); self.S.save()
+    def del_acc(self):
+        a = self.acc.get()
+        if len(self.S.cfg["accounts"]) > 1: self.S.cfg["accounts"].remove(a); self.S.cfg["account"] = self.S.cfg["accounts"][0]; self.acc.configure(values=self.S.cfg["accounts"]); self.acc.set(self.S.cfg["account"]); self.S.save()
+    def change_dir(self):
+        d = filedialog.askdirectory(title="Куда поместить данные лаунчера?")
+        if not d: return
+        new = Path(d) / "SakuraLauncher"
+        move = messagebox.askyesno(APP, f"Перенести существующие данные в\n{new}\n?\n(Нет — начать с чистого листа)")
+        self.S.save()
+        if move and self.S.data.exists() and new != self.S.data:
+            self.dir_lbl.configure(text="Копирую файлы… подожди"); self.update()
+            shutil.copytree(self.S.data, new, dirs_exist_ok=True)
+        BOOT.write_text(json.dumps({"data_dir": str(new)}))
+        messagebox.showinfo(APP, "Готово! Перезапусти лаунчер."); self.destroy()
+
+    # ------------------------------------------------ onboarding + ярлык
+    CARD = "#150f1d"
+    TOUR = [("🎮", "Играть", "Главный экран. Выбери сборку и нажми большую кнопку — лаунчер сам скачает игру и Java. Справа живая информация: что установлено и зачем."),
+            ("📦", "Сборки", "Создавай свои версии на Vanilla, Fabric, Forge и Quilt. Изменить, скопировать, удалить — всё в одном месте."),
+            ("🧩", "Моды", "Каталог Modrinth. Моды подбираются под версию и загрузчик твоей сборки, нужные зависимости ставятся сами."),
+            ("🖼", "Галерея и миры", "Скриншоты и сохранения смотришь прямо в лаунчере. Бэкап мира — одна кнопка."),
+            ("🛠", "Инструменты", "Экспорт сборки другу, буст FPS, генератор ника, отчёт о системе и другие фишки."),
+            ("⚙", "Настройки", "Папка лаунчера на любом диске, память, Java, аккаунты и ярлык на рабочий стол. F11 — полный экран.")]
+
+    def start_onboarding(self):
+        if getattr(self, "ob", None) is not None and self.ob.winfo_exists(): return
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        self.ob = ctk.CTkFrame(self, fg_color=BG, corner_radius=0); self.ob.place(x=0, y=0, relwidth=1, relheight=1); self.ob.lift()
+        ctk.CTkLabel(self.ob, text="", image=ctk.CTkImage(Image.open(BASE / "assets" / "bg.jpg"), size=(sw, sh))).place(x=0, y=0)
+        self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=30, border_width=2, border_color="#3a2550", width=660, height=500); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False)
+        if self.S.cfg.get("name"): self.ob_tour(0)
+        else: self.ob_name()
+
+    def ob_frame(self):
+        for w in self.card.winfo_children(): w.destroy()
+        fr = ctk.CTkFrame(self.card, fg_color="transparent")
+        def step(n=0):
+            if not fr.winfo_exists(): return
+            fr.place(relx=0.12 * (1 - n / 10) ** 3, rely=0, relwidth=1, relheight=1)
+            if n < 10: self.after(14, lambda: step(n + 1))
+        step(); return fr
+    def ob_logo(self, fr, size=120):
+        lg = ctk.CTkLabel(fr, text="", image=img("logo.png", (size, size))); lg.place(relx=.5, y=80, anchor="center")
+        def bob(n=0):
+            if not lg.winfo_exists(): return
+            lg.place(y=80 + 6 * math.sin(n / 8)); self.after(33, lambda: bob(n + 1))
+        bob(); return lg
+    def ob_type(self, lab, text, speed=40, then=None):
+        def st(n=0):
+            if not lab.winfo_exists(): return
+            lab.configure(text=text[:n] + ("▌" if n < len(text) else ""))
+            if n < len(text): self.after(speed, lambda: st(n + 1))
+            else:
+                lab.configure(text=text)
+                if then: self.after(150, then)
+        st()
+    def ob_fade(self, lab, color, steps=12):
+        def st(n=0):
+            if not lab.winfo_exists(): return
+            lab.configure(text_color=mix(self.CARD, color, n / steps))
+            if n < steps: self.after(25, lambda: st(n + 1))
+        st()
+    def ob_button(self, fr, text, cmd, w=400):
+        return Btn(fr, text=text, width=w, height=54, corner_radius=18, font=("Segoe UI", 17, "bold"), fg_color=PINK, hover_color="#ff9cc2", text_color="#1a0f18", command=cmd)
+
+    def ob_name(self):
+        fr = self.ob_frame(); self.ob_logo(fr)
+        t = ctk.CTkLabel(fr, text="", font=("Segoe UI", 36, "bold"), text_color=TXT); t.pack(pady=(175, 0))
+        def reveal():
+            s = ctk.CTkLabel(fr, text="Как вас зовут?", font=("Segoe UI", 19), text_color=self.CARD); s.pack(pady=(4, 14)); self.ob_fade(s, MUTED)
+            e = ctk.CTkEntry(fr, width=400, height=56, corner_radius=18, font=("Segoe UI", 21), justify="center", placeholder_text="Ваше имя…"); e.pack(); e.focus()
+            h = ctk.CTkLabel(fr, text="Имя — для приветствия. Ник для игры выберем на следующем шаге.", font=("Segoe UI", 11), text_color=self.CARD); h.pack(pady=8); self.ob_fade(h, MUTED)
+            def go(_=None):
+                n = e.get().strip()
+                if not n:
+                    e.configure(border_color="#ff4f6d"); self.after(700, lambda: e.winfo_exists() and e.configure(border_color="#565B5E")); return
+                self.S.cfg["name"] = n[:24]; self.S.save(); self.ob_nick()
+            e.bind("<Return>", go); self.ob_button(fr, "Отправить  →", go).pack(pady=(6, 0))
+        self.ob_type(t, "Здравствуйте! 👋", 45, reveal)
+
+    def ob_nick(self):
+        fr = self.ob_frame(); self.ob_logo(fr, 100)
+        t = ctk.CTkLabel(fr, text="", font=("Segoe UI", 30, "bold"), text_color=PINK); t.pack(pady=(150, 0))
+        def reveal():
+            s = ctk.CTkLabel(fr, text="Его увидят в игре. Латиница, цифры и _ (3–16 символов)", font=("Segoe UI", 12), text_color=self.CARD); s.pack(pady=(4, 14)); self.ob_fade(s, MUTED)
+            row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack()
+            e = ctk.CTkEntry(row, width=330, height=56, corner_radius=18, font=("Segoe UI", 21), justify="center"); e.insert(0, gen_nick()); e.pack(side="left")
+            Btn(row, text="🎲", width=56, height=56, corner_radius=18, font=("Segoe UI", 22), fg_color=PANEL2, hover_color="#3a2550", command=lambda: (e.delete(0, "end"), e.insert(0, gen_nick()))).pack(side="left", padx=(10, 0))
+            err = ctk.CTkLabel(fr, text="", text_color="#ff6f8f"); err.pack(pady=6)
+            def go(_=None):
+                n = re.sub(r"[^A-Za-z0-9_]", "", e.get())[:16]
+                if len(n) < 3: return err.configure(text="Минимум 3 символа: латиница, цифры, _")
+                acc = [n] + [a for a in self.S.cfg["accounts"] if a not in ("Player", n)]
+                self.S.cfg["accounts"] = acc; self.S.cfg["account"] = n; self.acc.configure(values=acc); self.acc.set(n); self.S.save(); self.ob_greet()
+            e.bind("<Return>", go); self.ob_button(fr, "Готово  →", go).pack(pady=(4, 0))
+        self.ob_type(t, "Теперь придумай ник", 40, reveal)
+
+    def ob_greet(self):
+        name = self.S.cfg["name"]; fr = self.ob_frame(); self.ob_logo(fr, 150)
+        t = ctk.CTkLabel(fr, text="", font=("Segoe UI", 30, "bold"), text_color=PINK, wraplength=580); t.pack(pady=(200, 0))
+        def reveal():
+            s = ctk.CTkLabel(fr, text="Сейчас коротко покажу, что здесь за что отвечает", font=("Segoe UI", 16), text_color=self.CARD); s.pack(pady=10); self.ob_fade(s, MUTED)
+            self.after(2000, lambda: fr.winfo_exists() and self.ob_tour(0))
+        self.ob_type(t, f"Приветствуем, {name}! 🌸", 50, reveal)
+
+    def ob_tour(self, i=0):
+        icon, title, desc = self.TOUR[i]; fr = self.ob_frame()
+        ctk.CTkLabel(fr, text=icon, font=("Segoe UI", 72)).pack(pady=(44, 0))
+        t = ctk.CTkLabel(fr, text="", font=("Segoe UI", 32, "bold"), text_color=TXT); t.pack(); self.ob_type(t, title, 22)
+        d = ctk.CTkLabel(fr, text=desc, font=("Segoe UI", 16), text_color=self.CARD, wraplength=520, justify="center"); d.pack(pady=18); self.ob_fade(d, MUTED, 16)
+        dots = ctk.CTkFrame(fr, fg_color="transparent"); dots.pack(pady=6)
+        for k in range(len(self.TOUR)): ctk.CTkLabel(dots, text="●", text_color=PINK if k == i else "#3a2f49", font=("Segoe UI", 14)).pack(side="left", padx=3)
+        row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack(pady=(14, 0))
+        if i > 0: self.btn(row, "←", lambda: self.ob_tour(i - 1), w=60, height=48, kind="dark").pack(side="left", padx=6)
+        last = i == len(self.TOUR) - 1
+        self.ob_button(row, "Начать 🚀" if last else "Дальше  →", self.ob_finish if last else (lambda: self.ob_tour(i + 1)), w=260).pack(side="left", padx=6)
+        if not last: ctk.CTkButton(fr, text="Пропустить", fg_color="transparent", hover=False, text_color=MUTED, width=100, command=self.ob_finish).pack(pady=(8, 0))
+
+    def ob_finish(self):
+        if getattr(self, "_closing", False): return
+        self._closing = True; self.S.cfg["tour"] = True; self.S.save(); self.refresh_play()
+        def shut(n=0):
+            if not self.ob.winfo_exists(): return
+            t = n / 18; self.ob.place(x=0, y=0, relwidth=1, relheight=max(0.001, 1 - t * t))
+            if n < 18: self.after(14, lambda: shut(n + 1))
+            else:
+                self.ob.destroy(); self.ob = None; self._closing = False
+                self.set_status(f"Добро пожаловать, {self.S.cfg['name']}! Выбери сборку и жми «Играть» 🌸")
+        shut()
+
+    def make_shortcut(self):
+        try:
+            frozen = getattr(sys, "frozen", False)
+            self.S.data.mkdir(parents=True, exist_ok=True)
+            ico = self.S.data / "icon.ico"; shutil.copy(BASE / "assets" / "icon.ico", ico); png = self.S.data / "icon.png"; shutil.copy(BASE / "assets" / "logo.png", png)
+            if os.name == "nt":
+                me = Path(__file__).resolve()
+                if frozen: target, args, icon, wd = sys.executable, "", sys.executable, str(Path(sys.executable).parent)
+                else:
+                    py = Path(sys.executable); pw = py.with_name("pythonw.exe")
+                    target, args, icon, wd = str(pw if pw.exists() else py), f'"{me}"', str(ico), str(me.parent)
+                q = lambda s: str(s).replace("'", "''")
+                ps = ("$w=New-Object -ComObject WScript.Shell;"
+                      "foreach($d in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))){"
+                      "$s=$w.CreateShortcut($d+'\\Sakura Launcher.lnk');"
+                      f"$s.TargetPath='{q(target)}';$s.Arguments='{q(args)}';$s.WorkingDirectory='{q(wd)}';$s.IconLocation='{q(icon)},0';$s.Description='Sakura Launcher';$s.Save()}}")
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, creationflags=0x08000000)
+                messagebox.showinfo(APP, "Готово! Ярлык появился на рабочем столе и в меню «Пуск» 🌸")
+            else:
+                exe = sys.executable if frozen else f'{sys.executable} "{Path(__file__).resolve()}"'
+                txt = f"[Desktop Entry]\nType=Application\nName=Sakura Launcher\nExec={exe}\nIcon={png}\nTerminal=false\nCategories=Game;\n"
+                apps = Path.home() / ".local/share/applications"; apps.mkdir(parents=True, exist_ok=True)
+                for d in (apps, Path.home() / "Desktop"):
+                    if d.exists(): f = d / "sakura-launcher.desktop"; f.write_text(txt); f.chmod(0o755)
+                messagebox.showinfo(APP, "Ярлык создан 🌸")
+        except Exception as e:
+            messagebox.showerror(APP, f"Не удалось создать ярлык: {e}")
+
+    # ------------------------------------------------ versions + launch
+    def load_versions(self):
+        try: self.versions = mll.utils.get_version_list()
+        except Exception as e: self.log(f"Нет связи с Mojang: {e}"); self.versions = [{"id": "1.21.4", "type": "release"}]
+
+    def set_status(self, t): self.ui(lambda: self.status.configure(text=t[:70])); self.log(t)
+    def play(self):
+        if self.busy: return
+        i = self.S.inst(self.S.cfg["selected"]) or self.S.instances[0]; self.S.save()
+        self.busy = True; self.play_btn.configure(state="disabled", text="Подготовка…")
+        threading.Thread(target=self.run, args=(i,), daemon=True).start()
+
+    def run(self, inst):
+        S = self.S
+        try:
+            mc, ld = inst["mc"], inst["loader"]; mcd = str(S.mc); self.maxv = 1
+            cb = {"setStatus": self.set_status, "setMax": lambda m: setattr(self, "maxv", max(m, 1)), "setProgress": lambda v: self.ui(lambda: self.bar.set(min(v / self.maxv, 1)))}
+            self.set_status(f"Установка Minecraft {mc}…"); mll.install.install_minecraft_version(mc, mcd, callback=cb); vid = mc
+            if ld == "Fabric":
+                self.set_status("Установка Fabric…"); mll.fabric.install_fabric(mc, mcd, callback=cb); vid = f"fabric-loader-{mll.fabric.get_latest_loader_version()}-{mc}"
+            elif ld == "Quilt":
+                self.set_status("Установка Quilt…"); mll.quilt.install_quilt(mc, mcd, callback=cb); vid = f"quilt-loader-{mll.quilt.get_latest_loader_version()}-{mc}"
+            elif ld == "Forge":
+                fv = mll.forge.find_forge_version(mc)
+                if not fv: raise RuntimeError(f"Для Minecraft {mc} нет версии Forge.")
+                self.set_status(f"Установка Forge {fv}…"); mll.forge.install_forge_version(fv, mcd, callback=cb); vid = mll.forge.forge_to_installed_version(fv)
+            gd = S.path(inst); mods = gd / "mods"; mods.mkdir(parents=True, exist_ok=True)
+            for old in mods.glob("_sakura_*.jar"): old.unlink()
+            if ld == "Fabric" and inst.get("inject"):
+                n = 0
+                for jar in MODS_SRC.glob("*.jar"):
+                    req = mod_target_mc(jar)
+                    if not req or req.strip().lstrip("=") == mc: shutil.copy(jar, mods / ("_sakura_" + jar.name)); n += 1; self.log(f"Мод {jar.name} подключён")
+                    else: self.log(f"Мод {jar.name} пропущен: нужен Minecraft {req}, а в сборке {mc}")
+                if n and not any(x.name.startswith("fabric-api") for x in mods.glob("*.jar")):
+                    try:
+                        self.set_status("Скачиваю Fabric API…"); self.fetch_mod("P7dR8mSH", inst, set())
+                    except Exception as e: self.log(f"Fabric API не скачался: {e}")
+            nick = re.sub(r"[^A-Za-z0-9_]", "", self.acc.get())[:16] or "Player"
+            ram = inst.get("ram") or S.cfg["ram"]
+            opts = {"username": nick, "uuid": offline_uuid(nick), "token": "0", "gameDirectory": str(gd), "launcherName": "SakuraLauncher", "jvmArguments": [f"-Xmx{ram}G", "-Xms512M"]}
+            if S.cfg["java"]: opts["executablePath"] = S.cfg["java"]
+            cmd = mll.command.get_minecraft_command(vid, mcd, opts)
+            inst["last"] = time.time(); S.save(); self.set_status("Игра запускается…"); self.ui(lambda: self.bar.set(1))
+            kw = {"cwd": str(gd)}
+            if os.name == "nt": kw["creationflags"] = 0x08000000
+            pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
+            self.ui(lambda: (self.play_btn.configure(text="Игра запущена"), self.iconify() if S.cfg["hide"] else None))
+            for line in pr.stdout: self.log(line.rstrip())
+            self.set_status(f"Игра закрыта (код {pr.wait()})"); self.ui(self.refresh_info)
+        except Exception as e: self.set_status(f"ОШИБКА: {e}"); self.ui(lambda: self.show("log"))
+        finally:
+            self.busy = False
+            self.ui(lambda: (self.play_btn.configure(state="normal", text="▶   ИГРАТЬ"), self.bar.set(0), self.deiconify()))
+
+if __name__ == "__main__":
+    App().mainloop()

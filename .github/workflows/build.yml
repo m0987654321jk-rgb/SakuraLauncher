@@ -1,0 +1,28 @@
+name: Build Sakura Launcher
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build exe
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconsole --onefile --name SakuraLauncher --icon assets/icon.ico --collect-all customtkinter --add-data "mods;mods" --add-data "assets;assets" launcher.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SakuraLauncher
+          path: dist/SakuraLauncher.exe
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SakuraLauncher.exe
