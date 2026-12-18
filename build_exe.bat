@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-pip install -r requirements.txt pyinstaller
+python -m pip install -r requirements.txt pyinstaller
 pyinstaller --noconfirm --noconsole --onefile --name SakuraLauncher --icon assets\icon.ico --collect-all customtkinter --add-data "mods;mods" --add-data "assets;assets" launcher.py
 echo.
 echo Готово: dist\SakuraLauncher.exe

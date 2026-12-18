@@ -1,18 +1,26 @@
+import tkinter as tk
 import gzip, hashlib, io, json, math, os, queue, random, re, shutil, struct, subprocess, sys, threading, time, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox
 import customtkinter as ctk
-from PIL import Image
+from PIL import Image, ImageTk
 import minecraft_launcher_lib as mll
 
-APP, VERSION = "Sakura Launcher", "2.1"
-PINK, PINK2, BG, PANEL, PANEL2, TXT, MUTED = "#ff6fa5", "#ff4f93", "#120d19", "#1c1526", "#271e35", "#f3eaf8", "#9a8fa8"
+APP, VERSION = "Sakura Launcher", "2.2"
+BG, PANEL, PANEL2, TXT, MUTED = "#120d19", "#1c1526", "#271e35", "#f3eaf8", "#9a8fa8"
+ACCENTS = {"Сакура": ("#ff6fa5", "#ff4f93"), "Океан": ("#4fb3ff", "#2f95ee"), "Мята": ("#4fe0b0", "#2fc795"), "Закат": ("#ffa05a", "#ff8636"), "Лаванда": ("#b58cff", "#9a6cff")}
 BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 MODS_SRC = BASE / "mods"
 BOOT_DIR = Path(os.environ.get("APPDATA", Path.home())) / ".sakura-launcher"
 BOOT = BOOT_DIR / "boot.json"
 BOOT_DIR.mkdir(parents=True, exist_ok=True)
-UA = {"User-Agent": "SakuraLauncher/2.1 (minecraft launcher)"}
+def _cfg0():
+    try: d = Path(json.loads(BOOT.read_text(encoding="utf-8")).get("data_dir") or BOOT_DIR)
+    except Exception: d = BOOT_DIR
+    try: return json.loads((d / "config.json").read_text(encoding="utf-8"))
+    except Exception: return {}
+PINK, PINK2 = ACCENTS.get(_cfg0().get("accent", "Сакура"), ACCENTS["Сакура"])
+UA = {"User-Agent": "SakuraLauncher/2.2 (minecraft launcher)"}
 ctk.set_appearance_mode("dark")
 
 def rj(path, default):
@@ -58,6 +66,7 @@ class Btn(ctk.CTkButton):
         super().__init__(master, **kw)
         self._sk0, self._sk1 = c, h
         self.bind("<Enter>", lambda e: self._sk_go(1.0)); self.bind("<Leave>", lambda e: self._sk_go(0.0))
+        self.bind("<Button-1>", lambda e: str(self.cget("state")) != "disabled" and _sfx("click"))
     def configure(self, require_redraw=False, **kw):
         if "hover_color" in kw: self._sk1 = kw.pop("hover_color")
         if "fg_color" in kw:
@@ -70,6 +79,7 @@ class Btn(ctk.CTkButton):
         try:
             if str(self.cget("state")) == "disabled": return
         except Exception: return
+        if tg == 1.0 and self._sk_tg != 1.0: _sfx("hover")
         self._sk_tg = tg
         if not self._sk_run: self._sk_run = True; self._sk_step()
     def _sk_step(self):
@@ -79,6 +89,107 @@ class Btn(ctk.CTkButton):
         try: super().configure(fg_color=mix(self._sk0, self._sk1, self._sk_t))
         except Exception: self._sk_run = False; return
         if self._sk_run: self.after(16, self._sk_step)
+
+HL = mix(PINK, "#ffffff", 0.35)
+GLOW = mix(PINK, "#150f1d", 0.72)
+AUDIO = None
+def _sfx(n):
+    if AUDIO: AUDIO.play(n)
+
+class Audio:
+    """Звуки интерфейса и фоновая музыка (pygame-ce). Если звука нет в системе — всё молча отключается."""
+    TRACKS = [("🌸 Лепестки", "music1.wav"), ("🌙 Ночной сад", "music2.wav")]
+    def __init__(self, cfg):
+        self.cfg, self.ok, self.snd, self.err = cfg, False, {}, ""
+        try:
+            os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+            import pygame
+            self.pg = pygame; pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
+            for n in ("click", "hover", "success"):
+                p = BASE / "assets" / f"{n}.wav"
+                if p.exists(): self.snd[n] = pygame.mixer.Sound(str(p))
+            self.ok = True
+        except Exception as e: self.err = str(e)
+    def play(self, n):
+        if not (self.ok and self.cfg.get("sfx", True) and n in self.snd): return
+        try: s = self.snd[n]; s.set_volume(self.cfg.get("sfx_vol", 60) / 100 * (0.4 if n == "hover" else 1.0)); s.play()
+        except Exception: pass
+    def track_path(self):
+        f = self.cfg.get("music_file")
+        if f and Path(f).exists(): return Path(f)
+        return BASE / "assets" / self.TRACKS[self.cfg.get("track", 0) % len(self.TRACKS)][1]
+    def track_name(self):
+        f = self.cfg.get("music_file")
+        if f and Path(f).exists(): return "🎵 " + Path(f).stem[:18]
+        return self.TRACKS[self.cfg.get("track", 0) % len(self.TRACKS)][0]
+    def start(self):
+        if not self.ok: return
+        try:
+            m = self.pg.mixer.music; m.stop()
+            if self.cfg.get("music", True):
+                m.load(str(self.track_path())); m.set_volume(self.cfg.get("music_vol", 35) / 100); m.play(-1, fade_ms=1200)
+        except Exception as e: self.err = str(e)
+    def stop(self):
+        try:
+            if self.ok: self.pg.mixer.music.fadeout(500)
+        except Exception: pass
+    def volume(self):
+        try:
+            if self.ok: self.pg.mixer.music.set_volume(self.cfg.get("music_vol", 35) / 100)
+        except Exception: pass
+    def next(self):
+        self.cfg["music_file"] = ""; self.cfg["track"] = (self.cfg.get("track", 0) + 1) % len(self.TRACKS); self.start()
+    def pause(self):
+        try:
+            if self.ok: self.pg.mixer.music.pause()
+        except Exception: pass
+    def resume(self):
+        try:
+            if self.ok: self.pg.mixer.music.unpause()
+        except Exception: pass
+
+class AnimBG:
+    """Переливающийся фон: кадры со сдвигом оттенка считаются один раз, потом просто показываются."""
+    frames = []
+    @classmethod
+    def prepare(cls, n=48):
+        if cls.frames: return
+        base = Image.open(BASE / "assets" / "bg.jpg").convert("RGB"); base.thumbnail((720, 405))
+        h, s, v = base.convert("HSV").split()
+        for k in range(n):
+            sh = int(math.sin(2 * math.pi * k / n) * 22)
+            cls.frames.append(Image.merge("HSV", (h.point(lambda x, sh=sh: (x + sh) % 256), s, v)).convert("RGB"))
+
+class Card(ctk.CTkFrame):
+    """Карточка с плавной подсветкой при наведении и кликом."""
+    def __init__(self, master, command=None, base=PANEL, hover="#2d2142", **kw):
+        kw.setdefault("corner_radius", 18); kw.setdefault("border_width", 1); kw.setdefault("border_color", mix(PANEL, "#ffffff", 0.12))
+        super().__init__(master, fg_color=base, **kw)
+        self._cmd, self._c0, self._c1, self._t, self._tg, self._run = command, base, hover, 0.0, 0.0, False
+    def adopt(self):
+        def walk(w): return [w] + [x for c in w.winfo_children() for x in walk(c)]
+        for w in walk(self):
+            w.bind("<Enter>", lambda e: self._go(1.0)); w.bind("<Leave>", self._leave); w.bind("<Button-1>", self._click)
+    def _leave(self, e=None):
+        try:
+            x, y = self.winfo_pointerxy(); rx, ry = self.winfo_rootx(), self.winfo_rooty()
+            if rx <= x < rx + self.winfo_width() and ry <= y < ry + self.winfo_height(): return
+        except Exception: pass
+        self._go(0.0)
+    def _click(self, e=None):
+        _sfx("click")
+        if self._cmd: self._cmd()
+    def _go(self, tg):
+        if tg == 1.0 and self._tg != 1.0: _sfx("hover")
+        self._tg = tg
+        if not self._run: self._run = True; self._step()
+    def _step(self):
+        d = self._tg - self._t
+        if abs(d) < 0.06: self._t = self._tg; self._run = False
+        else: self._t += d * 0.35
+        try: super().configure(fg_color=mix(self._c0, self._c1, self._t))
+        except Exception: self._run = False; return
+        if self._run: self.after(16, self._step)
 
 def fmt_size(n):
     return f"{n / 1073741824:.2f} ГБ" if n > 1073741824 else f"{n / 1048576:.0f} МБ"
@@ -162,7 +273,7 @@ class Store:
     def reload(self):
         self.data.mkdir(parents=True, exist_ok=True)
         self.mc = self.data / "minecraft"; self.inst_dir = self.data / "instances"
-        self.cfg = {"accounts": ["Player"], "account": "Player", "ram": 4, "java": "", "hide": False, "snapshots": False, "selected": "", "name": "", "tour": False}
+        self.cfg = {"accounts": ["Player"], "account": "Player", "ram": 4, "java": "", "hide": False, "snapshots": False, "selected": "", "name": "", "tour": False, "sfx": True, "music": True, "music_vol": 35, "sfx_vol": 60, "track": 0, "music_file": "", "anim": True, "alpha": 100, "accent": "Сакура", "nav_order": [], "nav_hidden": []}
         self.cfg.update(rj(self.data / "config.json", {}))
         self.instances = rj(self.data / "instances.json", [])
         if not self.instances:
@@ -182,7 +293,11 @@ class App(ctk.CTk):
         except Exception: pass
         self.geometry("1280x760"); self.after(60, self.maximize); self.bind("<F11>", self.toggle_fs); self.fs = False
         self._q = queue.Queue(); self.after(25, self._poll); self.versions = []; self.busy = False; self.maxv = 1; self.icons = {}
+        global AUDIO; AUDIO = Audio(self.S.cfg); AnimBG.prepare(); self.bg_labels = []; self.floaters = []
+        try: self.attributes("-alpha", self.S.cfg.get("alpha", 100) / 100)
+        except Exception: pass
         self.build_ui(); self.show("play")
+        self.after(900, lambda: (AUDIO.start(), self.sync_audio_ui())); self.after(120, self.bg_tick); self.after(60, self.float_tick)
         if not self.S.cfg.get("name"): self.after(250, self.start_onboarding)
         threading.Thread(target=self.load_versions, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -194,7 +309,7 @@ class App(ctk.CTk):
             except Exception: pass
     def toggle_fs(self, _=None):
         self.fs = not self.fs; self.attributes("-fullscreen", self.fs)
-    def close(self): self.S.save(); self.destroy()
+    def close(self): self.S.save(); AUDIO.stop(); self.destroy()
     def ui(self, fn): self._q.put(fn)   # потокобезопасно: UI трогает только главный поток
     def _poll(self):
         try:
@@ -210,14 +325,21 @@ class App(ctk.CTk):
         ctk.CTkLabel(side, text="", image=img("logo.png", (96, 96))).pack(pady=(26, 0))
         ctk.CTkLabel(side, text="SAKURA", font=("Segoe UI", 28, "bold"), text_color=PINK).pack()
         ctk.CTkLabel(side, text=f"L A U N C H E R   {VERSION}", font=("Segoe UI", 10), text_color=MUTED).pack(pady=(0, 24))
+        self.navbox = ctk.CTkFrame(side, fg_color="transparent"); self.navbox.pack(fill="x")
         self.nav = {}
-        for key, label in [("play", "🎮  Играть"), ("inst", "📦  Сборки"), ("mods", "🧩  Моды"), ("gal", "🖼  Галерея"), ("worlds", "🌍  Миры"), ("tools", "🛠  Инструменты"), ("log", "📜  Консоль"), ("set", "⚙  Настройки")]:
-            b = Btn(side, text=label, anchor="w", height=44, corner_radius=12, font=("Segoe UI", 15), fg_color=PANEL, hover_color=PANEL2, text_color=TXT, command=lambda k=key: self.show(k))
-            b.pack(fill="x", padx=14, pady=3); self.nav[key] = b
-        ctk.CTkLabel(side, text="Аккаунт (оффлайн)", text_color=MUTED, font=("Segoe UI", 11)).pack(side="bottom", anchor="w", padx=20, pady=(0, 4))
+        for key, label in self.NAV:
+            self.nav[key] = Btn(self.navbox, text=label, anchor="w", height=44, corner_radius=12, font=("Segoe UI", 15), fg_color=PANEL, hover_color=PANEL2, text_color=TXT, command=lambda k=key: self.show(k))
+        self.apply_nav()
+        mini = ctk.CTkFrame(side, fg_color="transparent"); mini.pack(side="bottom", fill="x", padx=12, pady=(0, 14))
+        self.mute_btn = Btn(mini, text="🔊", width=60, height=34, corner_radius=10, font=("Segoe UI", 15), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.toggle_music)
+        self.next_btn = Btn(mini, text="⏭", width=60, height=34, corner_radius=10, font=("Segoe UI", 15), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.next_track)
+        self.fs_btn = Btn(mini, text="⛶", width=60, height=34, corner_radius=10, font=("Segoe UI", 15), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.toggle_fs)
+        for b in (self.mute_btn, self.next_btn, self.fs_btn): b.pack(side="left", expand=True, fill="x", padx=3)
+        self.track_lbl = ctk.CTkLabel(side, text="", text_color=MUTED, font=("Segoe UI", 11)); self.track_lbl.pack(side="bottom", pady=(0, 6))
+        Btn(side, text="🎲  Новый ник", height=34, corner_radius=10, font=("Segoe UI", 12), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.dlg_nicks).pack(side="bottom", fill="x", padx=14, pady=(0, 10))
         self.acc = ctk.CTkComboBox(side, values=self.S.cfg["accounts"], height=38, corner_radius=10, button_color=PINK, command=self.set_account)
-        self.acc.set(self.S.cfg["account"]); self.acc.pack(side="bottom", fill="x", padx=14, pady=(0, 2))
-        Btn(side, text="🎲  Новый ник", height=34, corner_radius=10, font=("Segoe UI", 12), fg_color=PANEL2, hover_color="#3a2550", text_color=TXT, command=self.dlg_nicks).pack(side="bottom", fill="x", padx=14, pady=(0, 8))
+        self.acc.set(self.S.cfg["account"]); self.acc.pack(side="bottom", fill="x", padx=14, pady=(0, 6))
+        ctk.CTkLabel(side, text="Аккаунт (оффлайн)", text_color=MUTED, font=("Segoe UI", 11)).pack(side="bottom", anchor="w", padx=20, pady=(0, 4))
         self.area = ctk.CTkFrame(self, fg_color="transparent"); self.area.pack(side="right", fill="both", expand=True)
         self.pages = {k: ctk.CTkFrame(self.area, fg_color=BG, corner_radius=0) for k in self.nav}
         self.build_play(); self.build_inst(); self.build_mods(); self.build_gal(); self.build_worlds(); self.build_tools(); self.build_log(); self.build_settings()
@@ -226,7 +348,7 @@ class App(ctk.CTk):
     def show(self, key):
         self._tok = getattr(self, "_tok", 0) + 1; tok = self._tok
         for k, p in self.pages.items():
-            self.nav[k].set_base(PINK2 if k == key else PANEL, "#ff7db3" if k == key else PANEL2)
+            self.nav[k].set_base(PINK2 if k == key else PANEL, HL if k == key else PANEL2)
             if k != key: p.place_forget()
         page = self.pages[key]; page.place(relx=0.03, rely=0, relwidth=1, relheight=1); page.lift()
         def step(n=0):
@@ -254,18 +376,21 @@ class App(ctk.CTk):
     def build_play(self):
         p = self.pages["play"]
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        ctk.CTkLabel(p, text="", image=ctk.CTkImage(Image.open(BASE / "assets" / "bg.jpg"), size=(sw, sh))).place(x=0, y=0)
-        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color="#3a2550", width=540, height=450); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
+        self.bg_play = tk.Label(p, bd=0, highlightthickness=0, bg=BG); self.bg_play.place(x=0, y=0, relwidth=1, relheight=1); self.bg_labels.append(self.bg_play)
+        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=540, height=500); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
         self.hello = ctk.CTkLabel(hero, text="", text_color=PINK, font=("Segoe UI", 14, "bold")); self.hello.pack(pady=(16, 0))
         ctk.CTkLabel(hero, text="", image=img("logo.png", (100, 100))).pack()
         self.play_title = ctk.CTkLabel(hero, text="", font=("Segoe UI", 28, "bold"), text_color=TXT); self.play_title.pack()
         self.play_sub = ctk.CTkLabel(hero, text="", text_color=MUTED); self.play_sub.pack(pady=(0, 10))
         self.play_sel = ctk.CTkComboBox(hero, values=[""], width=360, height=42, corner_radius=12, button_color=PINK, command=self.pick_inst); self.play_sel.pack(pady=4)
-        self.play_btn = Btn(hero, text="▶   ИГРАТЬ", width=360, height=68, corner_radius=18, font=("Segoe UI", 26, "bold"), fg_color=PINK, hover_color="#ff9cc2", text_color="#1a0f18", command=self.play)
+        self.play_btn = Btn(hero, text="▶   ИГРАТЬ", width=360, height=68, corner_radius=18, font=("Segoe UI", 26, "bold"), fg_color=PINK, hover_color=HL, text_color="#1a0f18", command=self.play)
         self.play_btn.pack(pady=(14, 8))
         self.bar = ctk.CTkProgressBar(hero, width=360, height=10, progress_color=PINK); self.bar.set(0); self.bar.pack(pady=4)
         self.status = ctk.CTkLabel(hero, text="Готов к запуску", text_color=MUTED); self.status.pack()
-        panel = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color="#3a2550", width=400, height=560); panel.place(relx=0.76, rely=0.5, anchor="center"); panel.pack_propagate(False)
+        row = ctk.CTkFrame(hero, fg_color="transparent"); row.pack(pady=(14, 0))
+        for txt, fn in [("📁 Папка", lambda: self.open_dir(self.S.path(self.cur_inst()))), ("🧩 Моды", lambda: self.goto_mods(self.cur_inst()["name"])), ("🖼 Скрины", lambda: self.show("gal")), ("🌍 Миры", lambda: self.show("worlds"))]:
+            self.btn(row, txt, fn, w=96, height=34, kind="dark").pack(side="left", padx=4)
+        panel = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=400, height=560); panel.place(relx=0.76, rely=0.5, anchor="center"); panel.pack_propagate(False)
         ctk.CTkLabel(panel, text="⚡ Быстрая информация", font=("Segoe UI", 18, "bold"), text_color=TXT).pack(anchor="w", padx=22, pady=(18, 6))
         grid = ctk.CTkFrame(panel, fg_color="transparent"); grid.pack(fill="x", padx=22); grid.grid_columnconfigure(1, weight=1)
         self.info_vals = {}
@@ -274,6 +399,7 @@ class App(ctk.CTk):
             v = ctk.CTkLabel(grid, text="…", text_color=TXT, anchor="e", font=("Segoe UI", 13, "bold")); v.grid(row=r, column=1, sticky="e", padx=(14, 0)); self.info_vals[k] = v
         ctk.CTkLabel(panel, text="🧩 Что установлено и зачем", font=("Segoe UI", 16, "bold"), text_color=TXT).pack(anchor="w", padx=22, pady=(16, 4))
         self.info_mods = ctk.CTkFrame(panel, fg_color="transparent"); self.info_mods.pack(fill="both", expand=True, padx=22, pady=(0, 14))
+        self.floaters = [(hero, 0.5, 0.008, 0.0), (panel, 0.5, 0.008, 2.4)]
     def refresh_play(self):
         names = [i["name"] for i in self.S.instances]; sel = self.S.cfg["selected"] if self.S.cfg["selected"] in names else names[0]
         self.hello.configure(text=f'Привет, {self.S.cfg["name"]}! 👋' if self.S.cfg.get("name") else ""); self.play_sel.configure(values=names); self.play_sel.set(sel); self.pick_inst(sel)
@@ -571,8 +697,12 @@ class App(ctk.CTk):
                  ("🧹  Очистка кэша", "Удалить логи и краш-репорты", self.t_clean),
                  ("📂  Папка лаунчера", "Открыть данные на диске", lambda: self.open_dir(self.S.data))]
         for k, (t, d, f) in enumerate(tools):
-            b = Btn(g, text=f"{t}\n\n{d}", command=f, anchor="w", height=120, corner_radius=18, fg_color=PANEL, hover_color="#3a2550", font=("Segoe UI", 15), text_color=TXT)
-            b.grid(row=k // 3, column=k % 3, padx=8, pady=8, sticky="nsew"); g.grid_columnconfigure(k % 3, weight=1); g.grid_rowconfigure(k // 3, weight=1)
+            icon, _, title = t.partition("  ")
+            c = Card(g, f); c.grid(row=k // 3, column=k % 3, padx=8, pady=8, sticky="nsew"); g.grid_columnconfigure(k % 3, weight=1); g.grid_rowconfigure(k // 3, weight=1)
+            ctk.CTkLabel(c, text=icon, font=("Segoe UI", 34), text_color=PINK).pack(anchor="w", padx=22, pady=(16, 0))
+            ctk.CTkLabel(c, text=title, font=("Segoe UI", 17, "bold"), text_color=TXT, anchor="w").pack(anchor="w", padx=22)
+            ctk.CTkLabel(c, text=d, font=("Segoe UI", 12), text_color=MUTED, anchor="w", wraplength=260, justify="left").pack(anchor="w", padx=22, pady=(2, 12))
+            c.adopt()
     def cur_inst(self): return self.S.inst(self.S.cfg["selected"]) or self.S.instances[0]
     def t_export(self):
         i = self.cur_inst(); dst = filedialog.asksaveasfilename(defaultextension=".zip", initialfile=slug(i["name"]) + ".zip")
@@ -654,6 +784,29 @@ class App(ctk.CTk):
         c = card("🎛 Поведение")
         self.hide = ctk.CTkSwitch(c, text="Сворачивать лаунчер при запуске игры", progress_color=PINK); self.hide.pack(anchor="w", padx=20, pady=(0, 14))
         self.btn(c, "Полный экран лаунчера (F11)", self.toggle_fs, w=260, kind="dark").pack(anchor="w", padx=20, pady=(0, 14))
+        c = card("🔊 Звук и музыка")
+        self.sfx_sw = ctk.CTkSwitch(c, text="Звуки нажатия и наведения на кнопки", progress_color=PINK, command=self.audio_changed); self.sfx_sw.pack(anchor="w", padx=20, pady=4)
+        self.mus_sw = ctk.CTkSwitch(c, text="Музыка в лаунчере (когда запускается игра — пауза)", progress_color=PINK, command=self.audio_changed); self.mus_sw.pack(anchor="w", padx=20, pady=4)
+        ctk.CTkLabel(c, text="Громкость музыки", text_color=MUTED).pack(anchor="w", padx=20, pady=(8, 0))
+        self.mvol = ctk.CTkSlider(c, from_=0, to=100, button_color=PINK, progress_color=PINK, command=lambda v: self.audio_changed()); self.mvol.pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkLabel(c, text="Громкость звуков кнопок", text_color=MUTED).pack(anchor="w", padx=20)
+        self.svol = ctk.CTkSlider(c, from_=0, to=100, button_color=PINK, progress_color=PINK, command=lambda v: self.audio_changed()); self.svol.pack(fill="x", padx=20, pady=(0, 8))
+        row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(fill="x", padx=20, pady=(4, 8))
+        self.btn(row, "⏭ Следующий трек", self.next_track, w=170, kind="dark").pack(side="left")
+        self.btn(row, "🎵 Своя музыка…", self.pick_music, w=160, kind="dark").pack(side="left", padx=8)
+        self.btn(row, "↺ Стандартная", self.reset_music, w=140, kind="dark").pack(side="left")
+        self.audio_err = ctk.CTkLabel(c, text="", text_color="#ff6f8f"); self.audio_err.pack(anchor="w", padx=20, pady=(0, 8))
+        c = card("🎨 Оформление")
+        self.anim_sw = ctk.CTkSwitch(c, text="Переливающийся фон и плавающие окна", progress_color=PINK, command=self.look_changed); self.anim_sw.pack(anchor="w", padx=20, pady=4)
+        ctk.CTkLabel(c, text="Прозрачность окна", text_color=MUTED).pack(anchor="w", padx=20, pady=(8, 0))
+        self.alpha_s = ctk.CTkSlider(c, from_=60, to=100, number_of_steps=40, button_color=PINK, progress_color=PINK, command=lambda v: self.look_changed()); self.alpha_s.pack(fill="x", padx=20, pady=(0, 8))
+        ctk.CTkLabel(c, text="Цвет акцента (применится после перезапуска)", text_color=MUTED).pack(anchor="w", padx=20)
+        row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(anchor="w", padx=20, pady=(6, 10))
+        cur = self.S.cfg.get("accent", "Сакура")
+        for nm, (c1, c2) in ACCENTS.items():
+            Btn(row, text="✔" if nm == cur else "", width=44, height=44, corner_radius=22, fg_color=c1, hover_color=c2, text_color="#1a0f18", font=("Segoe UI", 16, "bold"), command=lambda n=nm: self.set_accent(n)).pack(side="left", padx=4)
+        ctk.CTkLabel(c, text="Меню слева: перетаскивай строки за ⠿, переключатель прячет раздел", text_color=MUTED).pack(anchor="w", padx=20, pady=(4, 0))
+        self.build_nav_editor(c)
         c = card("👋 Профиль и ярлык")
         row = ctk.CTkFrame(c, fg_color="transparent"); row.pack(fill="x", padx=20, pady=(0, 6))
         self.name_e = ctk.CTkEntry(row, width=240, height=38, placeholder_text="Твоё имя"); self.name_e.pack(side="left")
@@ -666,7 +819,7 @@ class App(ctk.CTk):
         self.btn(box, "Сохранить настройки", self.save_settings, w=240).pack(anchor="w", padx=10, pady=16)
     def refresh_settings(self):
         self.dir_lbl.configure(text=str(self.S.data)); self.name_e.delete(0, "end"); self.name_e.insert(0, self.S.cfg.get("name", "")); self.ram_s.set(self.S.cfg["ram"]); self.ram_changed(self.S.cfg["ram"])
-        self.java.delete(0, "end"); self.java.insert(0, self.S.cfg["java"]); (self.hide.select() if self.S.cfg["hide"] else self.hide.deselect())
+        self.java.delete(0, "end"); self.java.insert(0, self.S.cfg["java"]); (self.hide.select() if self.S.cfg["hide"] else self.hide.deselect()); self.sync_settings_extra()
     def ram_changed(self, v): self.ram_lbl.configure(text=f"{int(v)} ГБ")
     def save_settings(self):
         self.S.cfg.update(ram=int(self.ram_s.get()), java=self.java.get().strip(), hide=bool(self.hide.get()), name=self.name_e.get().strip()); self.S.save(); self.refresh_play(); messagebox.showinfo(APP, "Сохранено ✔")
@@ -689,6 +842,116 @@ class App(ctk.CTk):
         BOOT.write_text(json.dumps({"data_dir": str(new)}))
         messagebox.showinfo(APP, "Готово! Перезапусти лаунчер."); self.destroy()
 
+    # ------------------------------------------------ меню слева, звук, оформление
+    NAV = [("play", "🎮  Играть"), ("inst", "📦  Сборки"), ("mods", "🧩  Моды"), ("gal", "🖼  Галерея"), ("worlds", "🌍  Миры"), ("tools", "🛠  Инструменты"), ("log", "📜  Консоль"), ("set", "⚙  Настройки")]
+    def get_nav_order(self):
+        keys = [k for k, _ in self.NAV]; saved = [k for k in self.S.cfg.get("nav_order", []) if k in keys]
+        return saved + [k for k in keys if k not in saved]
+    def apply_nav(self):
+        hidden = set(self.S.cfg.get("nav_hidden", [])) - {"play", "set"}
+        for b in self.nav.values(): b.pack_forget()
+        for k in self.get_nav_order():
+            if k not in hidden: self.nav[k].pack(fill="x", padx=14, pady=3)
+    def build_nav_editor(self, parent):
+        self.nav_box = ctk.CTkFrame(parent, fg_color="transparent"); self.nav_box.pack(fill="x", padx=20, pady=(4, 14)); self._nd = None; self.draw_nav_editor()
+    def draw_nav_editor(self):
+        for w in self.nav_box.winfo_children(): w.destroy()
+        names = dict(self.NAV); self.nav_order = self.get_nav_order(); self.nav_rows = {}; self.nav_sw = {}; hidden = set(self.S.cfg.get("nav_hidden", []))
+        for key in self.nav_order:
+            row = ctk.CTkFrame(self.nav_box, fg_color=PANEL2, corner_radius=10, height=42); row.pack(fill="x", pady=3); row.pack_propagate(False); self.nav_rows[key] = row
+            grip = ctk.CTkLabel(row, text="⠿", width=34, font=("Segoe UI", 20), text_color=MUTED); grip.pack(side="left", padx=(10, 0))
+            lab = ctk.CTkLabel(row, text=names[key], text_color=TXT); lab.pack(side="left", padx=6)
+            if key not in ("play", "set"):
+                sw = ctk.CTkSwitch(row, text="", width=46, progress_color=PINK, command=lambda k=key: self.toggle_nav(k)); sw.pack(side="right", padx=12); self.nav_sw[key] = sw
+                if key not in hidden: sw.select()
+            for w in (row, grip, lab):
+                w.bind("<ButtonPress-1>", lambda e, k=key: self.nav_drag_start(k)); w.bind("<B1-Motion>", self.nav_drag_move); w.bind("<ButtonRelease-1>", self.nav_drag_end)
+    def nav_drag_start(self, k):
+        self._nd = k; self.nav_rows[k].configure(fg_color=mix(PINK, PANEL2, 0.6)); _sfx("click")
+    def nav_drag_move(self, e):
+        k = self._nd
+        if not k: return
+        others = [x for x in self.nav_order if x != k]
+        pos = sum(1 for x in others if self.nav_rows[x].winfo_rooty() + self.nav_rows[x].winfo_height() / 2 < e.y_root)
+        new = others[:pos] + [k] + others[pos:]
+        if new != self.nav_order:
+            self.nav_order = new
+            for x in new: self.nav_rows[x].pack_forget()
+            for x in new: self.nav_rows[x].pack(fill="x", pady=3)
+    def nav_drag_end(self, e=None):
+        k = self._nd; self._nd = None
+        if not k: return
+        self.nav_rows[k].configure(fg_color=PANEL2); self.S.cfg["nav_order"] = list(self.nav_order); self.S.save(); self.apply_nav()
+    def toggle_nav(self, k):
+        h = set(self.S.cfg.get("nav_hidden", []))
+        (h.discard if self.nav_sw[k].get() else h.add)(k); self.S.cfg["nav_hidden"] = sorted(h); self.S.save(); self.apply_nav()
+
+    def sync_audio_ui(self):
+        on = self.S.cfg.get("music", True) and AUDIO.ok
+        self.mute_btn.configure(text="🔊" if on else "🔇")
+        self.track_lbl.configure(text=("♪ " + AUDIO.track_name()) if on else ("♪ музыка выключена" if AUDIO.ok else "звук недоступен"))
+    def toggle_music(self):
+        c = self.S.cfg; c["music"] = not c.get("music", True)
+        AUDIO.start() if c["music"] else AUDIO.stop(); self.sync_audio_ui(); self.S.save()
+        if hasattr(self, "mus_sw"): (self.mus_sw.select if c["music"] else self.mus_sw.deselect)()
+    def next_track(self):
+        self.S.cfg["music"] = True; AUDIO.next(); self.sync_audio_ui(); self.S.save()
+        if hasattr(self, "mus_sw"): self.mus_sw.select()
+    def audio_changed(self):
+        c = self.S.cfg; was = c.get("music", True)
+        c["sfx"] = bool(self.sfx_sw.get()); c["music"] = bool(self.mus_sw.get()); c["music_vol"] = int(self.mvol.get()); c["sfx_vol"] = int(self.svol.get())
+        if c["music"] and not was: AUDIO.start()
+        elif not c["music"] and was: AUDIO.stop()
+        else: AUDIO.volume()
+        self.sync_audio_ui()
+    def look_changed(self):
+        c = self.S.cfg; c["anim"] = bool(self.anim_sw.get()); c["alpha"] = int(self.alpha_s.get())
+        try: self.attributes("-alpha", c["alpha"] / 100)
+        except Exception: pass
+    def sync_settings_extra(self):
+        c = self.S.cfg
+        for sw, k in ((self.sfx_sw, "sfx"), (self.mus_sw, "music"), (self.anim_sw, "anim")): (sw.select if c.get(k, True) else sw.deselect)()
+        self.mvol.set(c.get("music_vol", 35)); self.svol.set(c.get("sfx_vol", 60)); self.alpha_s.set(c.get("alpha", 100))
+        self.audio_err.configure(text="" if AUDIO.ok else f"Звук недоступен: {AUDIO.err}  (установи pygame-ce)")
+        self.draw_nav_editor()
+    def pick_music(self):
+        f = filedialog.askopenfilename(filetypes=[("Музыка", "*.mp3 *.ogg *.wav *.flac")])
+        if not f: return
+        d = self.S.data / "music"; d.mkdir(parents=True, exist_ok=True)
+        for old in d.glob("custom.*"): old.unlink()
+        dst = d / ("custom" + Path(f).suffix.lower()); shutil.copy(f, dst)
+        self.S.cfg["music_file"] = str(dst); self.S.cfg["music"] = True; AUDIO.start(); self.sync_audio_ui(); self.S.save()
+    def reset_music(self):
+        self.S.cfg["music_file"] = ""; AUDIO.start(); self.sync_audio_ui(); self.S.save()
+    def set_accent(self, name):
+        self.S.cfg["accent"] = name; self.S.save()
+        if messagebox.askyesno(APP, f"Цвет «{name}» сохранён. Перезапустить лаунчер сейчас, чтобы применить?"): self.restart()
+    def restart(self):
+        self.S.save(); env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        subprocess.Popen([sys.executable] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).resolve())], env=env); self.destroy()
+
+    def bg_tick(self):
+        try:
+            if self.state() != "iconic" and AnimBG.frames:
+                anim = self.S.cfg.get("anim", True); self._bgi = (getattr(self, "_bgi", 0) + 1) % len(AnimBG.frames)
+                for lb in list(self.bg_labels):
+                    if not lb.winfo_exists(): self.bg_labels.remove(lb); continue
+                    if not lb.winfo_viewable(): continue
+                    w, h = lb.winfo_width(), lb.winfo_height()
+                    if w < 50 or h < 50: continue
+                    key = (w, h, self._bgi if anim else 0)
+                    if getattr(lb, "_key", None) == key: continue
+                    ph = ImageTk.PhotoImage(AnimBG.frames[key[2]].resize((w, h), Image.BILINEAR)); lb.configure(image=ph); lb.image = ph; lb._key = key
+        except Exception: pass
+        self.after(110, self.bg_tick)
+    def float_tick(self):
+        try:
+            if self.S.cfg.get("anim", True) and self.state() != "iconic" and self.pages["play"].winfo_viewable() and not getattr(self, "ob", None):
+                t = time.time()
+                for w, base, amp, ph in self.floaters: w.place(rely=base + amp * math.sin(t * 1.1 + ph))
+        except Exception: pass
+        self.after(45, self.float_tick)
+
     # ------------------------------------------------ onboarding + ярлык
     CARD = "#150f1d"
     TOUR = [("🎮", "Играть", "Главный экран. Выбери сборку и нажми большую кнопку — лаунчер сам скачает игру и Java. Справа живая информация: что установлено и зачем."),
@@ -702,8 +965,8 @@ class App(ctk.CTk):
         if getattr(self, "ob", None) is not None and self.ob.winfo_exists(): return
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.ob = ctk.CTkFrame(self, fg_color=BG, corner_radius=0); self.ob.place(x=0, y=0, relwidth=1, relheight=1); self.ob.lift()
-        ctk.CTkLabel(self.ob, text="", image=ctk.CTkImage(Image.open(BASE / "assets" / "bg.jpg"), size=(sw, sh))).place(x=0, y=0)
-        self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=30, border_width=2, border_color="#3a2550", width=660, height=500); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False)
+        bgl = tk.Label(self.ob, bd=0, highlightthickness=0, bg=BG); bgl.place(x=0, y=0, relwidth=1, relheight=1); self.bg_labels.append(bgl)
+        self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=30, border_width=2, border_color=GLOW, width=660, height=500); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False)
         if self.S.cfg.get("name"): self.ob_tour(0)
         else: self.ob_name()
 
@@ -737,7 +1000,7 @@ class App(ctk.CTk):
             if n < steps: self.after(25, lambda: st(n + 1))
         st()
     def ob_button(self, fr, text, cmd, w=400):
-        return Btn(fr, text=text, width=w, height=54, corner_radius=18, font=("Segoe UI", 17, "bold"), fg_color=PINK, hover_color="#ff9cc2", text_color="#1a0f18", command=cmd)
+        return Btn(fr, text=text, width=w, height=54, corner_radius=18, font=("Segoe UI", 17, "bold"), fg_color=PINK, hover_color=HL, text_color="#1a0f18", command=cmd)
 
     def ob_name(self):
         fr = self.ob_frame(); self.ob_logo(fr)
@@ -794,7 +1057,7 @@ class App(ctk.CTk):
 
     def ob_finish(self):
         if getattr(self, "_closing", False): return
-        self._closing = True; self.S.cfg["tour"] = True; self.S.save(); self.refresh_play()
+        self._closing = True; _sfx("success"); self.S.cfg["tour"] = True; self.S.save(); self.refresh_play()
         def shut(n=0):
             if not self.ob.winfo_exists(): return
             t = n / 18; self.ob.place(x=0, y=0, relwidth=1, relheight=max(0.001, 1 - t * t))
@@ -878,13 +1141,14 @@ class App(ctk.CTk):
             inst["last"] = time.time(); S.save(); self.set_status("Игра запускается…"); self.ui(lambda: self.bar.set(1))
             kw = {"cwd": str(gd)}
             if os.name == "nt": kw["creationflags"] = 0x08000000
+            AUDIO.pause(); _sfx("success")
             pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
             self.ui(lambda: (self.play_btn.configure(text="Игра запущена"), self.iconify() if S.cfg["hide"] else None))
             for line in pr.stdout: self.log(line.rstrip())
-            self.set_status(f"Игра закрыта (код {pr.wait()})"); self.ui(self.refresh_info)
+            code = pr.wait(); AUDIO.resume(); self.set_status(f"Игра закрыта (код {code})"); self.ui(self.refresh_info)
         except Exception as e: self.set_status(f"ОШИБКА: {e}"); self.ui(lambda: self.show("log"))
         finally:
-            self.busy = False
+            self.busy = False; AUDIO.resume()
             self.ui(lambda: (self.play_btn.configure(state="normal", text="▶   ИГРАТЬ"), self.bar.set(0), self.deiconify()))
 
 if __name__ == "__main__":
