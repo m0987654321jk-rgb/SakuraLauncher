@@ -3,7 +3,10 @@
 Современный лаунчер для Minecraft: сборки на Vanilla / Fabric / Forge / Quilt, каталог модов Modrinth,
 галерея скриншотов и миры прямо в лаунчере, оффлайн-аккаунты, автоустановка Java.
 
-## Запуск
+## Скачать
+Открой **Releases** → скачай `SakuraLauncher_Setup.exe` → запусти → выбери папку/диск → готово.
+
+## Запуск из исходников
 ```
 pip install -r requirements.txt
 python launcher.py

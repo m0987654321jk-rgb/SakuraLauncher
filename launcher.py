@@ -166,7 +166,8 @@ class Store:
         self.cfg.update(rj(self.data / "config.json", {}))
         self.instances = rj(self.data / "instances.json", [])
         if not self.instances:
-            self.instances = [{"name": "Sakura 26.3", "mc": "26.3", "loader": "Fabric", "ram": 0, "inject": True}]
+            self.instances = [{"name": "Sakura 26.3", "mc": "26.3", "loader": "Fabric", "ram": 0, "inject": True},
+                              {"name": "Sakura 1.21.1", "mc": "1.21.1", "loader": "Fabric", "ram": 0, "inject": True}]
     def save(self):
         (self.data / "config.json").write_text(json.dumps(self.cfg, ensure_ascii=False, indent=1), encoding="utf-8")
         (self.data / "instances.json").write_text(json.dumps(self.instances, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -293,8 +294,8 @@ class App(ctk.CTk):
         if i["loader"] != "Fabric": sak = "только Fabric"
         elif not i.get("inject"): sak = "выключен"
         else:
-            jars = list(MODS_SRC.glob("*.jar")); req = mod_target_mc(jars[0]) if jars else None
-            sak = "✔ подключится" if not req or req.strip().lstrip("=") == i["mc"] else f"⏸ нужна {req}"
+            reqs = [mod_target_mc(j) for j in MODS_SRC.glob("*.jar")]
+            sak = "✔ подключится" if not reqs or any(not r or r.strip().lstrip("=") == i["mc"] for r in reqs) else "⏸ нет под " + i["mc"]
         last = time.strftime("%d.%m.%Y %H:%M", time.localtime(i["last"])) if i.get("last") else "ещё не запускали"
         vals = {"ver": i["mc"], "ld": i["loader"], "ram": f'{i.get("ram") or self.S.cfg["ram"]} ГБ', "mods": nm, "worlds": nw, "shots": ns, "size": fmt_size(size), "sak": sak, "last": last}
         for k, v in vals.items(): self.info_vals[k].configure(text=str(v))

@@ -1,3 +1,4 @@
 customtkinter
 minecraft-launcher-lib
 pillow
+pygame-ce
