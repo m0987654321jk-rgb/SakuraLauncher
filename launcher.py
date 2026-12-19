@@ -770,13 +770,14 @@ class App(ctk.CTk):
                  ("🚀  Буст FPS", "Sodium, Lithium и др. одной кнопкой", self.t_boost),
                  ("📋  Отчёт о системе", "Скопировать данные для баг-репорта", self.t_report),
                  ("🧹  Очистка кэша", "Удалить логи и краш-репорты", self.t_clean),
+                 ("🔧  Проверить файлы", "Перепроверить и починить игру и Java", self.t_verify),
                  ("📂  Папка лаунчера", "Открыть данные на диске", lambda: self.open_dir(self.S.data))]
         for k, (t, d, f) in enumerate(tools):
             icon, _, title = t.partition("  ")
-            c = Card(g, f); c.grid(row=k // 3, column=k % 3, padx=8, pady=8, sticky="nsew"); g.grid_columnconfigure(k % 3, weight=1); g.grid_rowconfigure(k // 3, weight=1)
+            c = Card(g, f); c.grid(row=k // 4, column=k % 4, padx=8, pady=8, sticky="nsew"); g.grid_columnconfigure(k % 4, weight=1); g.grid_rowconfigure(k // 4, weight=1)
             ctk.CTkLabel(c, text=icon, font=("Segoe UI", 34), text_color=PINK).pack(anchor="w", padx=22, pady=(16, 0))
             ctk.CTkLabel(c, text=title, font=("Segoe UI", 17, "bold"), text_color=TXT, anchor="w").pack(anchor="w", padx=22)
-            ctk.CTkLabel(c, text=d, font=("Segoe UI", 12), text_color=MUTED, anchor="w", wraplength=260, justify="left").pack(anchor="w", padx=22, pady=(2, 12))
+            ctk.CTkLabel(c, text=d, font=("Segoe UI", 12), text_color=MUTED, anchor="w", wraplength=190, justify="left").pack(anchor="w", padx=22, pady=(2, 12))
             c.adopt()
     def cur_inst(self): return self.S.inst(self.S.cfg["selected"]) or self.S.instances[0]
     def t_export(self):
@@ -1234,6 +1235,12 @@ class App(ctk.CTk):
         try: self.versions = mll.utils.get_version_list()
         except Exception as e: self.log(f"Нет связи с Mojang: {e}"); self.versions = [{"id": "1.21.4", "type": "release"}]
 
+    def forget_install(self, key, code=1):
+        """Сбросить отметку «установлено» (после вылета игры или по кнопке) — тогда файлы перепроверятся."""
+        if code == 0: return
+        reg = rj(self.S.data / "installed.json", {}); reg.pop(key, None); (self.S.data / "installed.json").write_text(json.dumps(reg), encoding="utf-8")
+    def t_verify(self):
+        i = self.cur_inst(); self.forget_install(f'{i["mc"]}|{i["loader"]}'); self.toast("Файлы проверятся при следующем запуске", "🔧")
     def set_status(self, t): self.ui(lambda: self.status.configure(text=t[:70])); self.log(t)
     def play(self):
         if self.busy: return
@@ -1246,15 +1253,20 @@ class App(ctk.CTk):
         try:
             mc, ld = inst["mc"], inst["loader"]; mcd = str(S.mc); self.maxv = 1
             cb = {"setStatus": self.set_status, "setMax": lambda m: setattr(self, "maxv", max(m, 1)), "setProgress": lambda v: self.ui(lambda: self.bar.set(min(v / self.maxv, 1)))}
-            self.set_status(f"Установка Minecraft {mc}…"); mll.install.install_minecraft_version(mc, mcd, callback=cb); vid = mc
-            if ld == "Fabric":
-                self.set_status("Установка Fabric…"); mll.fabric.install_fabric(mc, mcd, callback=cb); vid = f"fabric-loader-{mll.fabric.get_latest_loader_version()}-{mc}"
-            elif ld == "Quilt":
-                self.set_status("Установка Quilt…"); mll.quilt.install_quilt(mc, mcd, callback=cb); vid = f"quilt-loader-{mll.quilt.get_latest_loader_version()}-{mc}"
-            elif ld == "Forge":
-                fv = mll.forge.find_forge_version(mc)
-                if not fv: raise RuntimeError(f"Для Minecraft {mc} нет версии Forge.")
-                self.set_status(f"Установка Forge {fv}…"); mll.forge.install_forge_version(fv, mcd, callback=cb); vid = mll.forge.forge_to_installed_version(fv)
+            key = f"{mc}|{ld}"; reg = rj(S.data / "installed.json", {}); vid = reg.get(key)
+            fast = bool(vid) and (S.mc / "versions" / vid / f"{vid}.json").exists() and (S.mc / "runtime").exists()
+            if fast: self.set_status("Файлы игры уже установлены — запускаю без проверки"); self.ui(lambda: self.bar.set(1))
+            else:
+                self.set_status(f"Установка Minecraft {mc}…"); mll.install.install_minecraft_version(mc, mcd, callback=cb); vid = mc
+                if ld == "Fabric":
+                    self.set_status("Установка Fabric…"); mll.fabric.install_fabric(mc, mcd, callback=cb); vid = f"fabric-loader-{mll.fabric.get_latest_loader_version()}-{mc}"
+                elif ld == "Quilt":
+                    self.set_status("Установка Quilt…"); mll.quilt.install_quilt(mc, mcd, callback=cb); vid = f"quilt-loader-{mll.quilt.get_latest_loader_version()}-{mc}"
+                elif ld == "Forge":
+                    fv = mll.forge.find_forge_version(mc)
+                    if not fv: raise RuntimeError(f"Для Minecraft {mc} нет версии Forge.")
+                    self.set_status(f"Установка Forge {fv}…"); mll.forge.install_forge_version(fv, mcd, callback=cb); vid = mll.forge.forge_to_installed_version(fv)
+                reg[key] = vid; (S.data / "installed.json").write_text(json.dumps(reg), encoding="utf-8")
             gd = S.path(inst); mods = gd / "mods"; mods.mkdir(parents=True, exist_ok=True)
             for old in mods.glob("_sakura_*.jar"): old.unlink()
             if ld == "Fabric" and inst.get("inject"):
@@ -1279,7 +1291,7 @@ class App(ctk.CTk):
             pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
             self.ui(lambda: (self.play_btn.configure(text="Игра запущена"), self.iconify() if S.cfg["hide"] else None))
             for line in pr.stdout: self.log(line.rstrip())
-            code = pr.wait(); inst["time"] = inst.get("time", 0) + int(time.time() - t_play); S.save(); AUDIO.resume(); self.set_status(f"Игра закрыта (код {code})"); self.ui(self.refresh_info)
+            code = pr.wait(); inst["time"] = inst.get("time", 0) + int(time.time() - t_play); S.save(); AUDIO.resume(); self.forget_install(key, code); self.set_status(f"Игра закрыта (код {code})"); self.ui(self.refresh_info)
         except Exception as e: self.set_status(f"ОШИБКА: {e}"); self.ui(lambda: self.show("log"))
         finally:
             self.busy = False; AUDIO.resume()
