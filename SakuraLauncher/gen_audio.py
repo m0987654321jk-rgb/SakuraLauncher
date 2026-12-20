@@ -25,8 +25,8 @@ for i, m in enumerate((81, 84, 88)):
     p = pluck(mtof(m), .6, .8, 5); s = int(i * .09 * SR); ok[s:s + len(p)] += p[:len(ok) - s]
 save("success", ok)
 
-# --- музыка: 2 трека
-def make_music(name, seed, bpm, root, scale, prog, bars, mel_p, note_len, echoes, pad_amp):
+# --- музыка: 5 треков
+def make_music(name, seed, bpm, root, scale, prog, bars, mel_p, note_len, echoes, pad_amp, arp=0.0, bass=0.0):
     random.seed(seed); beat = 60 / bpm; L = int(SR * beat * 4 * bars); tail = int(SR * 3)
     buf = np.zeros(L + tail)
     def put(x, at):
@@ -34,6 +34,12 @@ def make_music(name, seed, bpm, root, scale, prog, bars, mel_p, note_len, echoes
         if s_ < len(buf): buf[s_:e_] += x[:e_ - s_]
     for b in range(bars):
         for m in prog[b % len(prog)]: put(pad(mtof(m), beat * 4 + 1.2, pad_amp), b * beat * 4)
+        if bass:
+            for k in (0, 2): put(pluck(mtof(prog[b % len(prog)][0]), beat * 2, bass, 1.3), b * beat * 4 + k * beat)
+    if arp:
+        for b in range(bars * 8):
+            ch = prog[(b // 8) % len(prog)]; m = ch[b % len(ch)] + 12 * (1 + (b // len(ch)) % 2)
+            put(pluck(mtof(m), .9, arp, 5), b * beat / 2)
     notes = [root + 12 * o + s_ for o in range(0, 3) for s_ in scale]; idx = len(notes) // 2
     for b in range(bars * 8):
         if random.random() < mel_p:
@@ -48,4 +54,7 @@ def make_music(name, seed, bpm, root, scale, prog, bars, mel_p, note_len, echoes
 
 make_music("music1", 11, 72, 57, [0, 2, 3, 7, 8], [(45, 52, 57), (45, 52, 57), (41, 48, 53), (41, 48, 53), (48, 55, 60), (48, 55, 60), (40, 47, 52), (45, 52, 57)], 16, .68, 2.0, ((.375, .38), (.75, .2), (1.125, .1)), .11)
 make_music("music2", 23, 58, 50, [0, 3, 5, 7, 10], [(38, 45, 50), (34, 41, 46), (41, 48, 53), (36, 43, 48)], 12, .5, 2.8, ((.52, .42), (1.03, .25), (1.55, .14)), .13)
+make_music("music3", 31, 84, 60, [0, 2, 4, 7, 9], [(48, 52, 55), (43, 47, 50), (45, 48, 52), (41, 45, 48)], 16, .78, 1.6, ((.36, .3), (.71, .16)), .09, arp=.16)
+make_music("music4", 47, 66, 62, [0, 2, 3, 7, 9], [(38, 45, 52), (43, 50, 57), (41, 48, 55), (36, 43, 50)], 12, .5, 2.4, ((.45, .4), (.9, .28), (1.35, .18)), .13, arp=.2)
+make_music("music5", 59, 96, 57, [0, 3, 5, 7, 10], [(45, 52, 57), (41, 48, 53), (48, 55, 60), (43, 50, 55)], 16, .6, 1.2, ((.31, .35), (.62, .2)), .08, arp=.26, bass=.35)
 print("audio ok")

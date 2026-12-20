@@ -16,7 +16,7 @@ if errorlevel 1 (
 )
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt pyinstaller
-python -m PyInstaller --noconfirm --noconsole --onefile --name SakuraLauncher --icon assets\icon.ico --collect-all customtkinter --add-data "mods;mods" --add-data "assets;assets" launcher.py
+python -m PyInstaller --noconfirm --noconsole --onefile --name SakuraLauncher --icon assets\icon.ico --collect-all customtkinter --collect-all pygame --add-data "mods;mods" --add-data "assets;assets" launcher.py
 if not exist dist\SakuraLauncher.exe (
   echo.
   echo ОШИБКА: .exe не собрался. Сфотографируй/скопируй текст выше и отправь мне.
