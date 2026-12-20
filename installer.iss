@@ -1,7 +1,7 @@
 #define MyApp "Sakura Launcher"
 [Setup]
 AppName={#MyApp}
-AppVersion=2.8
+AppVersion=3.0
 AppPublisher=Sakura
 DefaultDirName={autopf}\SakuraLauncher
 DefaultGroupName={#MyApp}
