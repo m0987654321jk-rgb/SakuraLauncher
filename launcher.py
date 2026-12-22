@@ -7,7 +7,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 import minecraft_launcher_lib as mll
 
-APP, VERSION = "Sakura Launcher", "3.0"
+APP, VERSION = "Sakura Launcher", "3.3"
 BG, PANEL, PANEL2, TXT, MUTED = "#120d19", "#1c1526", "#271e35", "#f3eaf8", "#9a8fa8"
 IS_WIN = os.name == "nt"
 ACCENTS = {"Сакура": ("#ff6fa5", "#ff4f93"), "Океан": ("#4fb3ff", "#2f95ee"), "Мята": ("#4fe0b0", "#2fc795"), "Закат": ("#ffa05a", "#ff8636"), "Лаванда": ("#b58cff", "#9a6cff")}
@@ -33,18 +33,24 @@ def _cfg0():
 ACCENT_NAME = _cfg0().get("accent", "Сакура"); ACCENT_NAME = ACCENT_NAME if ACCENT_NAME in ACCENTS else "Сакура"
 PINK, PINK2 = ACCENTS[ACCENT_NAME]
 ACCENT_HUE = {"Сакура": 0, "Океан": -55, "Мята": -85, "Закат": 75, "Лаванда": -5}
-UA = {"User-Agent": "SakuraLauncher/3.0 (minecraft launcher)"}
+UA = {"User-Agent": "SakuraLauncher/3.3 (minecraft launcher)"}
 ctk.set_appearance_mode("dark")
 
 def rj(path, default):
     try: return json.loads(Path(path).read_text(encoding="utf-8"))
     except Exception: return default
 
-def http_json(url):
-    return json.loads(urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=25).read())
-
-def http_get(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60).read()
+def http_get(url, timeout=60):
+    """Скачивание через requests (его сертификаты уже вшиты, как и у установки игры); если нет — обычный urllib. Две попытки."""
+    last = None
+    for _ in range(2):
+        try:
+            try: import requests
+            except Exception: return urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout).read()
+            r = requests.get(url, headers=UA, timeout=timeout); r.raise_for_status(); return r.content
+        except Exception as e: last = e
+    raise last
+def http_json(url): return json.loads(http_get(url, 25))
 
 def offline_uuid(nick):
     h = bytearray(hashlib.md5(("OfflinePlayer:" + nick).encode()).digest())
@@ -399,17 +405,22 @@ def mod_jars():
     jars = list(MODS_SRC.glob("*.jar")); d = extra_mods_dir()
     if d.exists(): jars += list(d.glob("*.jar"))
     return jars
+_VIS_CACHE = {"key": None, "val": []}
 def visuals_versions():
     """Версии Minecraft, под которые есть Sakura Visuals (на каждую — самая свежая версия мода): и встроенные, и добавленные пользователем."""
+    jars = mod_jars()
+    try: key = tuple(sorted((str(j), j.stat().st_mtime_ns, j.stat().st_size) for j in jars))
+    except OSError: key = None
+    if key is not None and key == _VIS_CACHE["key"]: return list(_VIS_CACHE["val"])
     best = {}
-    for j in mod_jars():
+    for j in jars:
         fm = read_fmj(j)
         if fm.get("id") != "sakuravisuals": continue
         mc = (fm.get("depends") or {}).get("minecraft"); ver = str(fm.get("version", ""))
         if not isinstance(mc, str): continue
         mc = mc.strip().lstrip("=")
         if mc not in best or ver_tuple(ver) > ver_tuple(best[mc]["ver"]): best[mc] = {"mc": mc, "jar": j, "ver": ver, "size": j.stat().st_size}
-    return sorted(best.values(), key=lambda x: ver_tuple(x["mc"]), reverse=True)
+    res = sorted(best.values(), key=lambda x: ver_tuple(x["mc"]), reverse=True); _VIS_CACHE.update(key=key, val=res); return list(res)
 def best_jar_for(mc): return next((v["jar"] for v in visuals_versions() if v["mc"] == mc), None)
 
 class Store:
@@ -420,7 +431,7 @@ class Store:
     def reload(self):
         self.data.mkdir(parents=True, exist_ok=True)
         self.mc = self.data / "minecraft"; self.inst_dir = self.data / "instances"
-        self.cfg = {"accounts": ["Player"], "account": "Player", "ram": 4, "java": "", "hide": False, "snapshots": False, "selected": "", "name": "", "tour": False, "sfx": True, "music": True, "music_vol": 35, "sfx_vol": 60, "track": 0, "music_file": "", "anim": True, "alpha": 100, "accent": "Сакура", "nav_order": [], "nav_hidden": [], "servers": [], "repo": "", "fx": "high", "shuffle": False, "jvm_opt": False, "jvm_extra": ""}
+        self.cfg = {"accounts": ["Player"], "account": "Player", "ram": 4, "java": "", "hide": False, "snapshots": False, "selected": "", "name": "", "tour": False, "sfx": True, "music": True, "music_vol": 35, "sfx_vol": 60, "track": 0, "music_file": "", "anim": True, "alpha": 100, "accent": "Сакура", "nav_order": [], "nav_hidden": [], "servers": [], "repo": "", "fx": "high", "shuffle": False, "jvm_opt": False, "jvm_extra": "", "edition": "java", "bedrock_preview": False, "bedrock_last": 0, "shortcut_done": False, "shortcut_asked": False}
         self.cfg.update(rj(self.data / "config.json", {}))
         self.instances = rj(self.data / "instances.json", [])
         if not self.instances:
@@ -443,7 +454,7 @@ class App(ctk.CTk):
         global AUDIO; AUDIO = Audio(self.S.cfg); threading.Thread(target=AnimBG.prepare, daemon=True).start(); Petals.prepare(); self.fx_list = []; self._fl = {}; self._pk = -1; self._slow = 0; self._shuf = 0; self.join = None; self.floaters = []
         try: self.attributes("-alpha", self.S.cfg.get("alpha", 100) / 100)
         except Exception: pass
-        self.build_ui(); self.show("play")
+        self.build_ui(); self.show("play"); self.apply_edition(True)
         self.after(30, self._start_timers); self.bind("<Control-Return>", lambda e: self.play()); [self.bind(f"<Control-Key-{i + 1}>", lambda e, k=k: self.show(k)) for i, (k, _) in enumerate(self.NAV[:9])]; self.bind("<Control-k>", self.open_palette); self.bind("<Control-K>", self.open_palette); self.bind("<Control-Cyrillic_ka>", self.open_palette)
         threading.Thread(target=self.load_versions, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -464,7 +475,12 @@ class App(ctk.CTk):
         if not getattr(self, "_window_exists", True): self.after(40, self._start_timers); return
         self.after(0, self._poll); self.after(40, self.maximize); self.after(200, self.dark_titlebar)
         if not self.S.cfg.get("name"): self.after(350, self.start_onboarding)
+        elif not self.S.cfg.get("shortcut_done") and not self.S.cfg.get("shortcut_asked"): self.after(4000, self.ask_shortcut_once)
         self.after(900, self.audio_boot); self.after(120, self.fx_tick); self.after(5000, self.check_update); self.after(20000, self.shuffle_tick)
+    def ask_shortcut_once(self):
+        if getattr(self, "ob", None) is not None: return
+        self.S.cfg["shortcut_asked"] = True; self.S.save()
+        if messagebox.askyesno(APP, "Добавить ярлык Sakura Launcher на рабочий стол и в меню «Пуск»?"): self.make_shortcut()
     def dark_titlebar(self):
         if not IS_WIN: return
         try:
@@ -540,10 +556,10 @@ class App(ctk.CTk):
     # ------------------------------------------------ play page
     def build_play(self):
         p = self.pages["play"]
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.bg_play = FxBG(p, self); self.bg_play.place(x=0, y=0, relwidth=1, relheight=1); self.fx_list.append(self.bg_play)
-        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=540, height=500); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
-        self.hello = ctk.CTkLabel(hero, text="", text_color=PINK, font=("Segoe UI", 14, "bold")); self.hello.pack(pady=(16, 0))
+        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=540, height=545); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
+        self.ed_seg = ctk.CTkSegmentedButton(hero, values=["☕ Java", "🧱 Bedrock"], selected_color=PINK, selected_hover_color=HL, unselected_color=PANEL2, font=("Segoe UI", 13, "bold"), command=self.set_edition); self.ed_seg.set("☕ Java"); self.ed_seg.pack(pady=(14, 0))
+        self.hello = ctk.CTkLabel(hero, text="", text_color=PINK, font=("Segoe UI", 14, "bold")); self.hello.pack(pady=(8, 0))
         ctk.CTkLabel(hero, text="", image=img("logo.png", (100, 100))).pack()
         self.play_title = ctk.CTkLabel(hero, text="", font=("Segoe UI", 28, "bold"), text_color=TXT); self.play_title.pack()
         self.play_sub = ctk.CTkLabel(hero, text="", text_color=MUTED); self.play_sub.pack(pady=(0, 10))
@@ -570,8 +586,10 @@ class App(ctk.CTk):
         self.hello.configure(text=f'Привет, {self.S.cfg["name"]}! 👋' if self.S.cfg.get("name") else ""); self.play_sel.configure(values=names); self.play_sel.set(sel); self.pick_inst(sel)
     def pick_inst(self, name):
         self.S.cfg["selected"] = name; i = self.S.inst(name)
+        if self.S.cfg.get("edition") == "bedrock": self.play_title.configure(text="Minecraft Bedrock"); self.play_sub.configure(text="Windows  •  запуск из Microsoft Store"); self.refresh_info(); return
         if i: self.play_title.configure(text=i["name"]); self.play_sub.configure(text=f'Minecraft {i["mc"]}  •  {i["loader"]}'); self.refresh_info()
     def refresh_info(self):
+        if self.S.cfg.get("edition") == "bedrock": return self.refresh_bedrock_info()
         i = self.cur_inst(); gd = self.S.path(i)
         def work():
             md = gd / "mods"; mods = sorted(md.glob("*.jar")) if md.exists() else []
@@ -581,6 +599,7 @@ class App(ctk.CTk):
             self.ui(lambda: self.apply_info(i, len(mods), nw, ns, dir_size(gd) if gd.exists() else 0, rows))
         threading.Thread(target=work, daemon=True).start()
     def apply_info(self, i, nm, nw, ns, size, rows):
+        if self.S.cfg.get("edition") == "bedrock": return
         if i["name"] != self.cur_inst()["name"]: return
         if i["loader"] != "Fabric": sak = "только Fabric"
         elif not i.get("inject"): sak = "выключен"
@@ -865,6 +884,7 @@ class App(ctk.CTk):
                  ("📋  Отчёт о системе", "Скопировать данные для баг-репорта", self.t_report),
                  ("🧹  Очистка кэша", "Удалить логи и краш-репорты", self.t_clean),
                  ("🔧  Проверить файлы", "Перепроверить и починить игру и Java", self.t_verify),
+                 ("🧰  Fabric API", "Скачать Fabric API для выбранной сборки", self.t_fabric_api),
                  ("📂  Папка лаунчера", "Открыть данные на диске", lambda: self.open_dir(self.S.data))]
         for k, (t, d, f) in enumerate(tools):
             icon, _, title = t.partition("  ")
@@ -983,6 +1003,12 @@ class App(ctk.CTk):
             Btn(row, text="✔" if nm == cur else "", width=44, height=44, corner_radius=22, fg_color=c1, hover_color=c2, text_color="#1a0f18", font=("Segoe UI", 16, "bold"), command=lambda n=nm: self.set_accent(n)).pack(side="left", padx=4)
         ctk.CTkLabel(c, text="Меню слева: перетаскивай строки за ⠿, переключатель прячет раздел", text_color=MUTED).pack(anchor="w", padx=20, pady=(4, 0))
         self.build_nav_editor(c)
+        c = card("🧱 Версия игры: Java / Bedrock")
+        self.ed_set = ctk.CTkSegmentedButton(c, values=["☕ Java", "🧱 Bedrock"], selected_color=PINK, selected_hover_color=HL, unselected_color=PANEL2, command=self.set_edition); self.ed_set.pack(anchor="w", padx=20, pady=(0, 6))
+        ctk.CTkLabel(c, text="Java — сборки, моды Modrinth и визуалы Sakura.", text_color=MUTED).pack(anchor="w", padx=20)
+        ctk.CTkLabel(c, text="Bedrock — лаунчер запускает установленный Minecraft из Microsoft Store (нужна купленная игра; моды Java и визуалы там не работают).", text_color=MUTED, wraplength=720, justify="left").pack(anchor="w", padx=20)
+        self.bed_prev = ctk.CTkSwitch(c, text="Использовать Minecraft Preview вместо обычной Bedrock", progress_color=PINK, command=lambda: (self.S.cfg.update(bedrock_preview=bool(self.bed_prev.get())), self.S.save(), self.refresh_info())); self.bed_prev.pack(anchor="w", padx=20, pady=(10, 4))
+        self.btn(c, "🔎 Проверить Bedrock", self.bedrock_check, w=190, kind="dark").pack(anchor="w", padx=20, pady=(4, 14))
         c = card("⚡ Производительность")
         self.jvmopt_sw = ctk.CTkSwitch(c, text="Оптимизированные флаги Java (меньше фризов)", progress_color=PINK); self.jvmopt_sw.pack(anchor="w", padx=20, pady=4)
         ctk.CTkLabel(c, text="Свои аргументы Java (необязательно)", text_color=MUTED).pack(anchor="w", padx=20, pady=(8, 0))
@@ -1100,7 +1126,7 @@ class App(ctk.CTk):
         self.mvol.set(c.get("music_vol", 35)); self.svol.set(c.get("sfx_vol", 60)); self.alpha_s.set(c.get("alpha", 100))
         self.fx_seg.set({"high": "Высокое", "mid": "Среднее", "low": "Низкое"}.get(c.get("fx", "high"))); (self.shuf_sw.select if c.get("shuffle") else self.shuf_sw.deselect)(); self.trk.set(AUDIO.track_name())
         self.audio_err.configure(text=(f"Режим звука: {AUDIO.mode}" if AUDIO.ok else "Звук недоступен") + (f" — {AUDIO.err}" if AUDIO.err else ""), text_color="#ff6f8f" if (AUDIO.err or not AUDIO.ok) else MUTED)
-        self.draw_nav_editor(); self.repo_e.delete(0, "end"); self.repo_e.insert(0, c.get("repo", "")); (self.jvmopt_sw.select if c.get("jvm_opt") else self.jvmopt_sw.deselect)(); self.jvmx_e.delete(0, "end"); self.jvmx_e.insert(0, c.get("jvm_extra", ""))
+        self.draw_nav_editor(); self.repo_e.delete(0, "end"); self.repo_e.insert(0, c.get("repo", "")); (self.jvmopt_sw.select if c.get("jvm_opt") else self.jvmopt_sw.deselect)(); self.jvmx_e.delete(0, "end"); self.jvmx_e.insert(0, c.get("jvm_extra", "")); self.ed_set.set("🧱 Bedrock" if c.get("edition") == "bedrock" else "☕ Java"); (self.bed_prev.select if c.get("bedrock_preview") else self.bed_prev.deselect)()
     def pick_music(self):
         f = filedialog.askopenfilename(filetypes=[("Музыка", "*.mp3 *.ogg *.wav *.flac")])
         if not f: return
@@ -1190,15 +1216,15 @@ class App(ctk.CTk):
             ctk.CTkLabel(c, text="🌐", font=("Segoe UI", 30), width=60, text_color=PINK).pack(side="left", padx=14, pady=12)
             t = ctk.CTkFrame(c, fg_color="transparent"); t.pack(side="left", fill="y", pady=12)
             ctk.CTkLabel(t, text=sv["name"], font=("Segoe UI", 18, "bold"), text_color=TXT).pack(anchor="w")
-            ctk.CTkLabel(t, text=f'{sv["addr"]}   •   сборка: {sv.get("inst", "—")}', text_color=MUTED).pack(anchor="w")
+            ctk.CTkLabel(t, text=f'{sv["addr"]}   •   ' + ("🧱 Bedrock" if sv.get("edition") == "bedrock" else f'☕ Java · сборка: {sv.get("inst", "—")}'), text_color=MUTED).pack(anchor="w")
             st = ctk.CTkLabel(t, text="проверяю…", text_color=MUTED); st.pack(anchor="w")
             r = ctk.CTkFrame(c, fg_color="transparent"); r.pack(side="right", padx=14)
             self.btn(r, "▶  Играть", lambda x=sv: self.join_server(x), w=120).pack(side="left", padx=3)
             self.btn(r, "🗑", lambda x=sv: self.del_server(x), w=44, kind="red").pack(side="left", padx=3)
-            threading.Thread(target=self.ping_server, args=(sv["addr"], st), daemon=True).start()
-    def ping_server(self, addr, lab):
+            threading.Thread(target=self.ping_server, args=(sv["addr"], st, sv.get("edition", "java")), daemon=True).start()
+    def ping_server(self, addr, lab, edition="java"):
         try:
-            d = http_json("https://api.mcsrvstat.us/3/" + urllib.parse.quote(addr))
+            d = http_json("https://api.mcsrvstat.us/" + ("bedrock/" if edition == "bedrock" else "") + "3/" + urllib.parse.quote(addr))
             if d.get("online"):
                 pl = d.get("players") or {}; txt, col = f'🟢 онлайн   {pl.get("online", 0)}/{pl.get("max", "?")}   {(d.get("version") or "")[:24]}', "#6fe3a0"
             else: txt, col = "🔴 офлайн", "#ff6f8f"
@@ -1208,21 +1234,23 @@ class App(ctk.CTk):
             except Exception: pass
         self.ui(put)
     def join_server(self, sv):
+        if sv.get("edition") == "bedrock": return self.play_bedrock(sv["addr"])
         if sv.get("inst") and self.S.inst(sv["inst"]): self.S.cfg["selected"] = sv["inst"]
         self.join = sv["addr"]; self.show("play"); self.play()
     def del_server(self, sv):
         if messagebox.askyesno(APP, f"Удалить сервер «{sv['name']}» из списка?"): self.S.cfg["servers"].remove(sv); self.S.save(); self.refresh_srv()
     def dlg_server(self):
-        d = ctk.CTkToplevel(self); d.title("Сервер"); d.geometry("480x440"); d.configure(fg_color=PANEL); d.after(120, d.grab_set)
+        d = ctk.CTkToplevel(self); d.title("Сервер"); d.geometry("480x540"); d.configure(fg_color=PANEL); d.after(120, d.grab_set)
         def lab(t): ctk.CTkLabel(d, text=t, text_color=MUTED).pack(anchor="w", padx=30, pady=(14, 2))
         lab("Название"); name = ctk.CTkEntry(d, height=40, corner_radius=10, placeholder_text="Мой сервер"); name.pack(fill="x", padx=30)
         lab("Адрес (play.example.com или ip:порт)"); addr = ctk.CTkEntry(d, height=40, corner_radius=10); addr.pack(fill="x", padx=30)
-        lab("Сборка для входа"); names = [i["name"] for i in self.S.instances]
+        lab("Версия игры"); ed = ctk.CTkSegmentedButton(d, values=["☕ Java", "🧱 Bedrock"], selected_color=PINK, selected_hover_color=HL, unselected_color=PANEL2); ed.set("🧱 Bedrock" if self.S.cfg.get("edition") == "bedrock" else "☕ Java"); ed.pack(anchor="w", padx=30)
+        lab("Сборка для входа (только Java)"); names = [i["name"] for i in self.S.instances]
         inst = ctk.CTkComboBox(d, values=names, height=40, button_color=PINK); inst.set(self.S.cfg["selected"] if self.S.cfg["selected"] in names else names[0]); inst.pack(fill="x", padx=30)
         def ok():
             a_ = addr.get().strip()
             if not a_: return messagebox.showwarning(APP, "Введи адрес сервера.", parent=d)
-            self.S.cfg.setdefault("servers", []).append({"name": name.get().strip() or a_, "addr": a_, "inst": inst.get()}); self.S.save(); d.destroy(); self.refresh_srv()
+            self.S.cfg.setdefault("servers", []).append({"name": name.get().strip() or a_, "addr": a_, "inst": inst.get(), "edition": "bedrock" if "Bedrock" in ed.get() else "java"}); self.S.save(); d.destroy(); self.refresh_srv()
         self.btn(d, "Добавить", ok, height=46).pack(fill="x", padx=30, pady=22)
 
     # ------------------------------------------------ звук: запуск/диагностика
@@ -1255,7 +1283,7 @@ class App(ctk.CTk):
     def open_palette(self, _=None):
         if getattr(self, "pal", None) is not None and self.pal.winfo_exists(): self.pal.destroy(); self.pal = None; return
         acts = [("🎮  Играть", self.play), ("🏠  Главный экран", lambda: self.show("play")), ("📦  Сборки", lambda: self.show("inst")), ("🧩  Моды", lambda: self.show("mods")), ("🌸  Визуалы", lambda: self.show("vis")),
-                ("🖼  Галерея скриншотов", lambda: self.show("gal")), ("🌍  Миры", lambda: self.show("worlds")), ("🌐  Серверы", lambda: self.show("srv")), ("🛠  Инструменты", lambda: self.show("tools")), ("📜  Консоль", lambda: self.show("log")),
+                ("🖼  Галерея скриншотов", lambda: self.show("gal")), ("🌍  Миры", lambda: self.show("worlds")), ("🧱  Переключить Java / Bedrock", self.toggle_edition), ("🌐  Серверы", lambda: self.show("srv")), ("🛠  Инструменты", lambda: self.show("tools")), ("📜  Консоль", lambda: self.show("log")),
                 ("⚙  Настройки", lambda: self.show("set")), ("➕  Создать сборку", self.dlg_create), ("🎲  Новый ник", self.dlg_nicks), ("⏭  Следующий трек", self.next_track),
                 ("🔇  Музыка вкл/выкл", self.toggle_music), ("📁  Папка игры", lambda: self.open_dir(self.S.path(self.cur_inst()))), ("🖥  Ярлык на рабочий стол", self.make_shortcut),
                 ("⛶  Полный экран", self.toggle_fs), ("👋  Показать тур", self.start_onboarding), ("🔄  Перезапустить лаунчер", self.restart)]
@@ -1367,6 +1395,7 @@ class App(ctk.CTk):
             ("📦", "Сборки", "Создавай свои версии на Vanilla, Fabric, Forge и Quilt. Изменить, скопировать, удалить — всё в одном месте."),
             ("🧩", "Моды", "Каталог Modrinth. Моды подбираются под версию и загрузчик твоей сборки, нужные зависимости ставятся сами."),
             ("🖼", "Галерея и миры", "Скриншоты и сохранения смотришь прямо в лаунчере. Бэкап мира — одна кнопка."),
+            ("🧱", "Java и Bedrock", "Переключатель ☕ Java / 🧱 Bedrock есть на главном экране и в Настройках. Java: сборки, моды и визуалы. Bedrock: лаунчер запускает игру из Microsoft Store (нужна купленная игра)."),
             ("🌸", "Визуалы", "Здесь видно, на каких версиях Minecraft установлены Sakura Visuals. Включай и выключай их в один клик и добавляй новые jar."),
             ("🌐", "Серверы", "Добавляй любимые серверы: лаунчер показывает, кто онлайн, и заходит на сервер одним кликом."),
             ("🛠", "Инструменты", "Экспорт сборки другу, буст FPS, генератор ника, отчёт о системе и другие фишки."),
@@ -1374,7 +1403,6 @@ class App(ctk.CTk):
 
     def start_onboarding(self):
         if getattr(self, "ob", None) is not None and self.ob.winfo_exists(): return
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.ob = ctk.CTkFrame(self, fg_color=BG, corner_radius=0); self.ob.place(x=0, y=0, relwidth=1, relheight=1); self.ob.lift()
         bgl = FxBG(self.ob, self); bgl.place(x=0, y=0, relwidth=1, relheight=1); self.fx_list.append(bgl)
         self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=30, border_width=2, border_color=GLOW, width=660, height=500); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False)
@@ -1443,7 +1471,7 @@ class App(ctk.CTk):
                 n = re.sub(r"[^A-Za-z0-9_]", "", e.get())[:16]
                 if len(n) < 3: return err.configure(text="Минимум 3 символа: латиница, цифры, _")
                 acc = [n] + [a for a in self.S.cfg["accounts"] if a not in ("Player", n)]
-                self.S.cfg["accounts"] = acc; self.S.cfg["account"] = n; self.acc.configure(values=acc); self.acc.set(n); self.S.save(); self.ob_visuals()
+                self.S.cfg["accounts"] = acc; self.S.cfg["account"] = n; self.acc.configure(values=acc); self.acc.set(n); self.S.save(); self.ob_edition()
             e.bind("<Return>", go); self.ob_button(fr, "Готово  →", go).pack(pady=(4, 0))
         self.ob_type(t, "Теперь придумай ник", 40, reveal)
 
@@ -1462,7 +1490,10 @@ class App(ctk.CTk):
         d = ctk.CTkLabel(fr, text=desc, font=("Segoe UI", 16), text_color=self.CARD, wraplength=520, justify="center"); d.pack(pady=18); self.ob_fade(d, MUTED, 16)
         dots = ctk.CTkFrame(fr, fg_color="transparent"); dots.pack(pady=6)
         for k in range(len(self.TOUR)): ctk.CTkLabel(dots, text="●", text_color=PINK if k == i else "#3a2f49", font=("Segoe UI", 14)).pack(side="left", padx=3)
-        row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack(pady=(14, 0))
+        self._sc_sw = None
+        if i == len(self.TOUR) - 1 and not self.S.cfg.get("shortcut_done"):
+            self._sc_sw = ctk.CTkSwitch(fr, text="🖥  Добавить ярлык на рабочий стол и в «Пуск»", progress_color=PINK); self._sc_sw.select(); self._sc_sw.pack(pady=(6, 0))
+        row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack(pady=(10, 0))
         if i > 0: self.btn(row, "←", lambda: self.ob_tour(i - 1), w=60, height=48, kind="dark").pack(side="left", padx=6)
         last = i == len(self.TOUR) - 1
         self.ob_button(row, "Начать 🚀" if last else "Дальше  →", self.ob_finish if last else (lambda: self.ob_tour(i + 1)), w=260).pack(side="left", padx=6)
@@ -1470,6 +1501,11 @@ class App(ctk.CTk):
 
     def ob_finish(self):
         if getattr(self, "_closing", False): return
+        want = True; sw = getattr(self, "_sc_sw", None)
+        try:
+            if sw is not None and sw.winfo_exists(): want = bool(sw.get())
+        except Exception: pass
+        if want and not self.S.cfg.get("shortcut_done"): self.make_shortcut()
         self._closing = True; _sfx("success"); self.S.cfg["tour"] = True; self.S.save(); self.refresh_play()
         def shut(n=0):
             if not self.ob.winfo_exists(): return
@@ -1505,6 +1541,7 @@ class App(ctk.CTk):
                 for d in (apps, Path.home() / "Desktop"):
                     if d.exists(): f = d / "sakura-launcher.desktop"; f.write_text(txt); f.chmod(0o755)
                 self.toast("Ярлык создан 🌸")
+            self.S.cfg["shortcut_done"] = True; self.S.save()
         except Exception as e:
             messagebox.showerror(APP, f"Не удалось создать ярлык: {e}")
 
@@ -1512,6 +1549,131 @@ class App(ctk.CTk):
     def load_versions(self):
         try: self.versions = mll.utils.get_version_list()
         except Exception as e: self.log(f"Нет связи с Mojang: {e}"); self.versions = [{"id": "1.21.4", "type": "release"}]
+
+    def ensure_fabric_api(self, mc, mods):
+        """Fabric API нужен визуалам. Порядок: кэш -> Modrinth -> maven.fabricmc.net. Возвращает (успех, причина)."""
+        cache = self.S.data / "cache" / "fabric-api"; cache.mkdir(parents=True, exist_ok=True); cf = cache / f"{mc}.jar"; errs = []
+        if cf.exists() and cf.stat().st_size > 1000: shutil.copy(cf, mods / f"fabric-api-cached-{mc}.jar"); return True, ""
+        try:
+            q = urllib.parse.urlencode({"loaders": '["fabric"]', "game_versions": json.dumps([mc])})
+            vs = http_json(f"https://api.modrinth.com/v2/project/P7dR8mSH/version?{q}")
+            if vs:
+                f = next((x for x in vs[0]["files"] if x.get("primary")), vs[0]["files"][0]); data = http_get(f["url"])
+                (mods / f["filename"]).write_bytes(data); cf.write_bytes(data); return True, ""
+            errs.append("на Modrinth нет Fabric API для этой версии")
+        except Exception as e: errs.append(f"Modrinth: {e}")
+        try:
+            xml = http_get("https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml").decode("utf-8", "replace")
+            vers = [v for v in re.findall(r"<version>([^<]+)</version>", xml) if v.endswith("+" + mc)]
+            if vers:
+                v = vers[-1]; data = http_get(f"https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/{v}/fabric-api-{v}.jar")
+                (mods / f"fabric-api-{v}.jar").write_bytes(data); cf.write_bytes(data); return True, ""
+            errs.append("на maven.fabricmc.net нет Fabric API для этой версии")
+        except Exception as e: errs.append(f"maven: {e}")
+        return False, "; ".join(errs)
+    def fabric_api_help(self, mc, mods, why):
+        if messagebox.askyesno(APP, f"Не удалось получить Fabric API для Minecraft {mc}.\n\nПричина: {why}\n\nИгра запущена БЕЗ визуалов. Открыть страницу Fabric API и папку mods, чтобы положить файл вручную?"):
+            webbrowser.open(f"https://modrinth.com/mod/fabric-api/versions?g={mc}&l=fabric"); self.open_dir(mods)
+    def t_fabric_api(self):
+        i = self.cur_inst()
+        if i["loader"] != "Fabric": return self.toast("Fabric API нужен только сборкам на Fabric", "ℹ")
+        mods = self.S.path(i) / "mods"; mods.mkdir(parents=True, exist_ok=True); self.toast("Ставлю Fabric API…", "⬇")
+        def work():
+            if any(x.name.lower().startswith("fabric-api") for x in mods.glob("*.jar")): self.ui(lambda: self.toast("Fabric API уже установлен", "✔")); return
+            ok, why = self.ensure_fabric_api(i["mc"], mods)
+            self.ui(lambda: self.toast("Fabric API установлен" if ok else "Не удалось: " + why[:90], "✔" if ok else "⚠"))
+        threading.Thread(target=work, daemon=True).start()
+    # ------------------------------------------------ Java / Bedrock
+    BED_PKG = {False: "Microsoft.MinecraftUWP", True: "Microsoft.MinecraftWindowsBeta"}
+    def bedrock_info(self, force=False):
+        """Установлен ли Bedrock и какая версия (через PowerShell, только Windows). Результат кэшируется на 30 секунд."""
+        prev = bool(self.S.cfg.get("bedrock_preview")); cache = getattr(self, "_bed", {})
+        if not force and prev in cache and time.time() - cache[prev][0] < 30: return cache[prev][1]
+        info = {"installed": False, "version": "", "aumid": "", "why": ""}
+        if not IS_WIN: info["why"] = "Bedrock запускается только на Windows"
+        else:
+            try:
+                ps = ("$p=Get-AppxPackage -Name " + self.BED_PKG[prev] + " | Select-Object -First 1; "
+                      "if($p){$m=Get-AppxPackageManifest $p; $id=$m.Package.Applications.Application.Id; $p.Version+'|'+$p.PackageFamilyName+'!'+$id}")
+                r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=20, creationflags=0x08000000)
+                out = (r.stdout or "").strip().splitlines()
+                if out and "|" in out[-1]: v, a_ = out[-1].split("|", 1); info.update(installed=True, version=v, aumid=a_)
+                else: info["why"] = "не найден у этого пользователя Windows"
+            except Exception as e: info["why"] = str(e)[:80]
+        self._bed = dict(cache); self._bed[prev] = (time.time(), info); return info
+    def play_bedrock(self, join=None):
+        if not IS_WIN: return self.toast("Bedrock запускается только на Windows", "⚠")
+        self.toast("Запускаю Minecraft Bedrock…", "🧱")
+        def work():
+            info = self.bedrock_info(True)
+            if not info["installed"]: self.ui(lambda: self.bedrock_help(info["why"])); return
+            try:
+                if join and not self.S.cfg.get("bedrock_preview"):
+                    host, _, port = join.partition(":"); os.startfile(f"minecraft://connect/?serverUrl={urllib.parse.quote(host)}&serverPort={port or 19132}")
+                else:
+                    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + info["aumid"]], creationflags=0x08000000)
+                    if join: self.ui(lambda: (self.clipboard_clear(), self.clipboard_append(join), self.toast("Адрес сервера скопирован — вставь его в игре", "📋")))
+                self.S.cfg["bedrock_last"] = time.time(); self.S.save(); self.ui(self.refresh_info)
+            except Exception as e:
+                msg = str(e)[:70]; self.ui(lambda: self.toast("Не удалось запустить Bedrock: " + msg, "⚠"))
+        threading.Thread(target=work, daemon=True).start()
+    def bedrock_help(self, why=""):
+        if messagebox.askyesno(APP, "Minecraft Bedrock не найден на этом компьютере" + (f" ({why})" if why else "") + ".\n\nНужна купленная игра из Microsoft Store (Minecraft для Windows / Java & Bedrock Edition) и вход в свой аккаунт Microsoft.\n\nОткрыть Microsoft Store?"):
+            try: os.startfile("ms-windows-store://search/?query=Minecraft")
+            except Exception: webbrowser.open("https://www.minecraft.net/download")
+    def bedrock_check(self):
+        self.toast("Проверяю Bedrock…", "🔎")
+        def work():
+            i = self.bedrock_info(True)
+            self.ui(lambda: self.toast(f"Bedrock {i['version']} найден" if i["installed"] else "Bedrock не найден: " + (i["why"] or "—"), "✔" if i["installed"] else "⚠"))
+        threading.Thread(target=work, daemon=True).start()
+    def set_edition(self, val):
+        ed = "bedrock" if "Bedrock" in str(val) else "java"
+        if ed == "bedrock" and not IS_WIN: self.toast("Bedrock доступен только на Windows", "⚠"); ed = "java"
+        self.S.cfg["edition"] = ed; self.S.save(); self.apply_edition()
+    def toggle_edition(self): self.set_edition("☕ Java" if self.S.cfg.get("edition") == "bedrock" else "🧱 Bedrock")
+    def play_label(self): return "▶   ИГРАТЬ  (Bedrock)" if self.S.cfg.get("edition") == "bedrock" else "▶   ИГРАТЬ"
+    def apply_edition(self, silent=False):
+        if self.S.cfg.get("edition") == "bedrock" and not IS_WIN: self.S.cfg["edition"] = "java"
+        be = self.S.cfg.get("edition") == "bedrock"; lab = "🧱 Bedrock" if be else "☕ Java"
+        self.ed_seg.set(lab)
+        if hasattr(self, "ed_set"): self.ed_set.set(lab)
+        if not self.busy: self.play_btn.configure(text=self.play_label())
+        self.play_sel.configure(state="disabled" if be else "normal"); self.refresh_play()
+        if not silent: self.toast("Режим: Minecraft " + ("Bedrock" if be else "Java"), "🧱" if be else "☕")
+    def refresh_bedrock_info(self):
+        def work():
+            info = self.bedrock_info(); worlds = 0
+            try:
+                pkg = self.BED_PKG[bool(self.S.cfg.get("bedrock_preview"))] + "_8wekyb3d8bbwe"
+                base = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / pkg / "LocalState" / "games" / "com.mojang" / "minecraftWorlds"
+                if base.exists(): worlds = len([d for d in base.iterdir() if d.is_dir()])
+            except Exception: pass
+            self.ui(lambda: self.apply_bedrock_info(info, worlds))
+        threading.Thread(target=work, daemon=True).start()
+    def apply_bedrock_info(self, info, worlds):
+        if self.S.cfg.get("edition") != "bedrock": return
+        last = time.strftime("%d.%m.%Y %H:%M", time.localtime(self.S.cfg["bedrock_last"])) if self.S.cfg.get("bedrock_last") else "ещё не запускали"
+        vals = {"ver": info["version"] or "не найден", "ld": "Bedrock" + (" Preview" if self.S.cfg.get("bedrock_preview") else ""), "ram": "—", "mods": "—", "worlds": worlds if info["installed"] else "—",
+                "shots": "—", "size": "—", "sak": "только Java", "last": last, "time": "—"}
+        for k, v in vals.items(): self.info_vals[k].configure(text=str(v))
+        for w in self.info_mods.winfo_children(): w.destroy()
+        txt = "Моды Java и визуалы Sakura на Bedrock не работают." if info["installed"] else "Bedrock не найден: " + (info["why"] or "нужна купленная игра из Microsoft Store")
+        ctk.CTkLabel(self.info_mods, text=txt, text_color=MUTED, wraplength=330, justify="left").pack(anchor="w")
+
+    def ob_edition(self):
+        fr = self.ob_frame()
+        ctk.CTkLabel(fr, text="🎮", font=("Segoe UI", 44), text_color=PINK).pack(pady=(26, 0))
+        t = ctk.CTkLabel(fr, text="", font=("Segoe UI", 28, "bold"), text_color=PINK); t.pack()
+        def reveal():
+            if not fr.winfo_exists(): return
+            s = ctk.CTkLabel(fr, text="Во что будешь играть? Это можно поменять в любой момент.", font=("Segoe UI", 13), text_color=self.CARD); s.pack(pady=(4, 10)); self.ob_fade(s, MUTED)
+            row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack(pady=4)
+            def pick(ed): self.S.cfg["edition"] = ed; self.S.save(); self.apply_edition(True); (self.ob_visuals if ed == "java" else self.ob_greet)()
+            Btn(row, text="☕\n\nJava Edition\nсборки · моды · визуалы", width=250, height=180, corner_radius=20, fg_color=PANEL2, hover_color="#4a2c5e", text_color=TXT, font=("Segoe UI", 15, "bold"), command=lambda: pick("java")).pack(side="left", padx=8)
+            Btn(row, text="🧱\n\nBedrock Edition\nWindows · аккаунт Microsoft", width=250, height=180, corner_radius=20, fg_color=PANEL2, hover_color="#4a2c5e", text_color=TXT, font=("Segoe UI", 15, "bold"), state="normal" if IS_WIN else "disabled", command=lambda: pick("bedrock")).pack(side="left", padx=8)
+            ctk.CTkLabel(fr, text="Bedrock запускается из Microsoft Store: нужна купленная игра." if IS_WIN else "Bedrock доступен только на Windows.", font=("Segoe UI", 11), text_color=MUTED).pack(pady=(10, 0))
+        self.ob_type(t, "Какая версия игры?", 40, reveal)
 
     def forget_install(self, key, code=1):
         """Сбросить отметку «установлено» (после вылета игры или по кнопке) — тогда файлы перепроверятся."""
@@ -1522,6 +1684,7 @@ class App(ctk.CTk):
     def set_status(self, t): self.ui(lambda: self.status.configure(text=t[:70])); self.log(t)
     def play(self):
         if self.busy: return
+        if self.S.cfg.get("edition") == "bedrock": return self.play_bedrock()
         i = self.S.inst(self.S.cfg["selected"]) or self.S.instances[0]; self.S.save()
         self.busy = True; self.play_btn.configure(state="disabled", text="Подготовка…")
         threading.Thread(target=self.run, args=(i,), daemon=True).start()
@@ -1552,10 +1715,12 @@ class App(ctk.CTk):
                 jar = best_jar_for(mc)
                 if jar: shutil.copy(jar, mods / ("_sakura_" + jar.name)); n += 1; self.log(f"Визуалы {mod_info(jar)[1]} для Minecraft {mc} подключены")
                 else: self.log(f"Визуалов под Minecraft {mc} пока нет (есть: " + ", ".join(v["mc"] for v in visuals_versions()) + ")")
-                if n and not any(x.name.startswith("fabric-api") for x in mods.glob("*.jar")):
-                    try:
-                        self.set_status("Скачиваю Fabric API…"); self.fetch_mod("P7dR8mSH", inst, set())
-                    except Exception as e: self.log(f"Fabric API не скачался: {e}")
+                if n and not any(x.name.lower().startswith("fabric-api") for x in mods.glob("*.jar")):
+                    self.set_status("Готовлю Fabric API…"); ok, why = self.ensure_fabric_api(mc, mods)
+                    if not ok:
+                        for f in mods.glob("_sakura_*.jar"): f.unlink()
+                        self.log(f"Fabric API: {why}. Визуалы пропущены, чтобы игра запустилась."); self.set_status("Fabric API не найден — запускаю без визуалов")
+                        self.ui(lambda w=why: self.fabric_api_help(mc, mods, w))
             nick = re.sub(r"[^A-Za-z0-9_]", "", self.acc.get())[:16] or "Player"
             ram = inst.get("ram") or S.cfg["ram"]
             opts = {"username": nick, "uuid": offline_uuid(nick), "token": "0", "gameDirectory": str(gd), "launcherName": "SakuraLauncher", "jvmArguments": self.jvm_args(ram)}
@@ -1574,7 +1739,7 @@ class App(ctk.CTk):
         except Exception as e: self.set_status(f"ОШИБКА: {e}"); self.ui(lambda: self.show("log"))
         finally:
             self.busy = False; AUDIO.resume()
-            self.ui(lambda: (self.play_btn.configure(state="normal", text="▶   ИГРАТЬ"), self.bar.set(0), self.deiconify()))
+            self.ui(lambda: (self.play_btn.configure(state="normal", text=self.play_label()), self.bar.set(0), self.deiconify()))
 
 if __name__ == "__main__":
     sys.excepthook = lambda e, v, t: log_crash("необработанная ошибка", e, v, t)
