@@ -1,5 +1,6 @@
 import tkinter as tk
 import webbrowser
+import tempfile
 import gzip, hashlib, io, json, math, os, queue, random, re, shutil, struct, subprocess, sys, threading, time, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -7,7 +8,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 import minecraft_launcher_lib as mll
 
-APP, VERSION = "Sakura Launcher", "3.3"
+APP, VERSION = "Sakura Launcher", "3.4"
 BG, PANEL, PANEL2, TXT, MUTED = "#120d19", "#1c1526", "#271e35", "#f3eaf8", "#9a8fa8"
 IS_WIN = os.name == "nt"
 ACCENTS = {"Сакура": ("#ff6fa5", "#ff4f93"), "Океан": ("#4fb3ff", "#2f95ee"), "Мята": ("#4fe0b0", "#2fc795"), "Закат": ("#ffa05a", "#ff8636"), "Лаванда": ("#b58cff", "#9a6cff")}
@@ -33,7 +34,7 @@ def _cfg0():
 ACCENT_NAME = _cfg0().get("accent", "Сакура"); ACCENT_NAME = ACCENT_NAME if ACCENT_NAME in ACCENTS else "Сакура"
 PINK, PINK2 = ACCENTS[ACCENT_NAME]
 ACCENT_HUE = {"Сакура": 0, "Океан": -55, "Мята": -85, "Закат": 75, "Лаванда": -5}
-UA = {"User-Agent": "SakuraLauncher/3.3 (minecraft launcher)"}
+UA = {"User-Agent": "SakuraLauncher/3.4 (minecraft launcher)"}
 ctk.set_appearance_mode("dark")
 
 def rj(path, default):
@@ -248,13 +249,20 @@ class Petals:
             x = int((p["x"] + p["sw"] * math.sin(now * .9 + p["ph"])) * w) - spr.width // 2; y = int(p["y"] * h) - spr.height // 2
             im.paste(spr, (x, y), spr)
 
+def round_card_image(W, H, r, fill, border):
+    """Скруглённая карточка с мягкими краями (рисуем в 3x и уменьшаем) — прозрачные углы, фон просвечивает."""
+    k = 3; rgb = lambda c: tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)); im = Image.new("RGBA", (W * k, H * k), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, W * k - 1, H * k - 1], radius=r * k, fill=rgb(border) + (255,))
+    d.rounded_rectangle([2 * k, 2 * k, W * k - 1 - 2 * k, H * k - 1 - 2 * k], radius=(r - 2) * k, fill=rgb(fill) + (255,))
+    return ImageTk.PhotoImage(im.resize((W, H), Image.LANCZOS))
+
 class FxBG(tk.Canvas):
     """Фон главного экрана. Переливается редко (дорогая часть), а лепестки — лёгкие объекты Canvas: двигаются без перерисовки фона."""
     spr = None
     def __init__(self, master, app):
         super().__init__(master, bd=0, highlightthickness=0, bg=BG)
         self.app = app; self.bg_item = self.create_image(0, 0, anchor="nw"); self.photo = None
-        self.size = (0, 0); self.fi = -1; self.t_bg = 0.0; self.pet = []; self.n = -1
+        self.size = (0, 0); self.fi = -1; self.t_bg = 0.0; self.pet = []; self.n = -1; self.cards = []
         if FxBG.spr is None: FxBG.spr = [[ImageTk.PhotoImage(im) for im in row] for row in Petals.sprites]
     def set_count(self, n):
         if n == self.n: return
@@ -264,6 +272,20 @@ class FxBG(tk.Canvas):
             p = {"x": rng.random(), "y": rng.random(), "v": rng.uniform(.04, .1), "sw": rng.uniform(.01, .035), "ph": rng.uniform(0, 6.3),
                  "s": rng.choice([0, 0, 1, 1, 2]), "a": rng.uniform(0, 360), "ra": rng.uniform(-70, 70), "i": 0}
             p["id"] = self.create_image(-100, -100, image=FxBG.spr[p["s"]][0]); self.pet.append(p)
+        self.tag_raise("card")
+    def add_card(self, widget, inset=10, radius=26):
+        """Под виджетом рисуется скруглённая подложка (с прозрачными углами); сам виджет — прямоугольник внутри неё."""
+        self.cards.append({"w": widget, "id": self.create_image(0, 0, anchor="nw", tags=("card",)), "inset": inset, "r": radius, "size": None, "photo": None}); self.tag_raise("card")
+    def sync_cards(self):
+        for c in self.cards:
+            w = c["w"]
+            try:
+                x, y, ww, hh = w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()
+                if ww < 20 or hh < 20: continue
+                d = c["inset"]; W, H = ww + 2 * d, hh + 2 * d
+                if c["size"] != (W, H): c["photo"] = round_card_image(W, H, c["r"], w.cget("fg_color"), GLOW); self.itemconfigure(c["id"], image=c["photo"]); c["size"] = (W, H)
+                self.coords(c["id"], x - d, y - d)
+            except Exception: pass
     def tick(self, now, dt, q, anim, active):
         w, h = self.winfo_width(), self.winfo_height()
         if w < 50 or h < 50 or not AnimBG.frames: return 0.0
@@ -475,12 +497,10 @@ class App(ctk.CTk):
         if not getattr(self, "_window_exists", True): self.after(40, self._start_timers); return
         self.after(0, self._poll); self.after(40, self.maximize); self.after(200, self.dark_titlebar)
         if not self.S.cfg.get("name"): self.after(350, self.start_onboarding)
-        elif not self.S.cfg.get("shortcut_done") and not self.S.cfg.get("shortcut_asked"): self.after(4000, self.ask_shortcut_once)
+        elif not self.S.cfg.get("shortcut_done"): self.after(3000, self.auto_shortcut)
         self.after(900, self.audio_boot); self.after(120, self.fx_tick); self.after(5000, self.check_update); self.after(20000, self.shuffle_tick)
-    def ask_shortcut_once(self):
-        if getattr(self, "ob", None) is not None: return
-        self.S.cfg["shortcut_asked"] = True; self.S.save()
-        if messagebox.askyesno(APP, "Добавить ярлык Sakura Launcher на рабочий стол и в меню «Пуск»?"): self.make_shortcut()
+    def auto_shortcut(self):
+        if getattr(self, "ob", None) is None and not self.S.cfg.get("shortcut_done"): self.make_shortcut()
     def dark_titlebar(self):
         if not IS_WIN: return
         try:
@@ -557,7 +577,7 @@ class App(ctk.CTk):
     def build_play(self):
         p = self.pages["play"]
         self.bg_play = FxBG(p, self); self.bg_play.place(x=0, y=0, relwidth=1, relheight=1); self.fx_list.append(self.bg_play)
-        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=540, height=545); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False)
+        hero = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=0, width=520, height=525); hero.place(relx=0.30, rely=0.5, anchor="center"); hero.pack_propagate(False); self.bg_play.add_card(hero)
         self.ed_seg = ctk.CTkSegmentedButton(hero, values=["☕ Java", "🧱 Bedrock"], selected_color=PINK, selected_hover_color=HL, unselected_color=PANEL2, font=("Segoe UI", 13, "bold"), command=self.set_edition); self.ed_seg.set("☕ Java"); self.ed_seg.pack(pady=(14, 0))
         self.hello = ctk.CTkLabel(hero, text="", text_color=PINK, font=("Segoe UI", 14, "bold")); self.hello.pack(pady=(8, 0))
         ctk.CTkLabel(hero, text="", image=img("logo.png", (100, 100))).pack()
@@ -571,7 +591,7 @@ class App(ctk.CTk):
         row = ctk.CTkFrame(hero, fg_color="transparent"); row.pack(pady=(14, 0))
         for txt, fn in [("📁 Папка", lambda: self.open_dir(self.S.path(self.cur_inst()))), ("🧩 Моды", lambda: self.goto_mods(self.cur_inst()["name"])), ("🖼 Скрины", lambda: self.show("gal")), ("🌍 Миры", lambda: self.show("worlds"))]:
             self.btn(row, txt, fn, w=96, height=34, kind="dark").pack(side="left", padx=4)
-        panel = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=26, border_width=2, border_color=GLOW, width=400, height=600); panel.place(relx=0.76, rely=0.5, anchor="center"); panel.pack_propagate(False)
+        panel = ctk.CTkFrame(p, fg_color="#150f1d", corner_radius=0, width=380, height=580); panel.place(relx=0.76, rely=0.5, anchor="center"); panel.pack_propagate(False); self.bg_play.add_card(panel)
         ctk.CTkLabel(panel, text="⚡ Быстрая информация", font=("Segoe UI", 18, "bold"), text_color=TXT).pack(anchor="w", padx=22, pady=(18, 6))
         grid = ctk.CTkFrame(panel, fg_color="transparent"); grid.pack(fill="x", padx=22); grid.grid_columnconfigure(1, weight=1)
         self.info_vals = {}
@@ -1153,7 +1173,7 @@ class App(ctk.CTk):
                 for fx in list(self.fx_list):
                     if not fx.winfo_exists(): self.fx_list.remove(fx); continue
                     if not fx.winfo_viewable(): continue
-                    sp = fx.tick(t0, dt, q, anim, active)
+                    sp = fx.tick(t0, dt, q, anim, active); fx.sync_cards()
                     if sp > 0.05 and anim and active: self._slow += 1
                     elif sp > 0: self._slow = max(0, self._slow - 1)
                 if self._slow >= 4 and q != "low":
@@ -1162,6 +1182,7 @@ class App(ctk.CTk):
                     for w, base, amp, ph in self.floaters:
                         off = int(round(amp * math.sin(t0 * 1.1 + ph)))
                         if self._fl.get(id(w)) != off: self._fl[id(w)] = off; w.place(rely=base, y=off)
+                    self.update_idletasks(); self.bg_play.sync_cards()
                     if self._fxn % 4 == 0 and not self.busy and self.play_btn._sk_tg == 0:
                         k = round((0.5 + 0.5 * math.sin(t0 * 2.2)) * 8)
                         if k != self._pk: self._pk = k; self.play_btn.set_base(mix(PINK, HL, k / 8 * 0.5))
@@ -1405,7 +1426,7 @@ class App(ctk.CTk):
         if getattr(self, "ob", None) is not None and self.ob.winfo_exists(): return
         self.ob = ctk.CTkFrame(self, fg_color=BG, corner_radius=0); self.ob.place(x=0, y=0, relwidth=1, relheight=1); self.ob.lift()
         bgl = FxBG(self.ob, self); bgl.place(x=0, y=0, relwidth=1, relheight=1); self.fx_list.append(bgl)
-        self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=30, border_width=2, border_color=GLOW, width=660, height=500); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False)
+        self.card = ctk.CTkFrame(self.ob, fg_color=self.CARD, corner_radius=0, width=640, height=480); self.card.place(relx=0.5, rely=0.5, anchor="center"); self.card.pack_propagate(False); bgl.add_card(self.card, radius=30)
         if self.S.cfg.get("name"): self.ob_tour(0)
         else: self.ob_name()
 
@@ -1490,9 +1511,6 @@ class App(ctk.CTk):
         d = ctk.CTkLabel(fr, text=desc, font=("Segoe UI", 16), text_color=self.CARD, wraplength=520, justify="center"); d.pack(pady=18); self.ob_fade(d, MUTED, 16)
         dots = ctk.CTkFrame(fr, fg_color="transparent"); dots.pack(pady=6)
         for k in range(len(self.TOUR)): ctk.CTkLabel(dots, text="●", text_color=PINK if k == i else "#3a2f49", font=("Segoe UI", 14)).pack(side="left", padx=3)
-        self._sc_sw = None
-        if i == len(self.TOUR) - 1 and not self.S.cfg.get("shortcut_done"):
-            self._sc_sw = ctk.CTkSwitch(fr, text="🖥  Добавить ярлык на рабочий стол и в «Пуск»", progress_color=PINK); self._sc_sw.select(); self._sc_sw.pack(pady=(6, 0))
         row = ctk.CTkFrame(fr, fg_color="transparent"); row.pack(pady=(10, 0))
         if i > 0: self.btn(row, "←", lambda: self.ob_tour(i - 1), w=60, height=48, kind="dark").pack(side="left", padx=6)
         last = i == len(self.TOUR) - 1
@@ -1501,11 +1519,7 @@ class App(ctk.CTk):
 
     def ob_finish(self):
         if getattr(self, "_closing", False): return
-        want = True; sw = getattr(self, "_sc_sw", None)
-        try:
-            if sw is not None and sw.winfo_exists(): want = bool(sw.get())
-        except Exception: pass
-        if want and not self.S.cfg.get("shortcut_done"): self.make_shortcut()
+        if not self.S.cfg.get("shortcut_done"): self.make_shortcut()
         self._closing = True; _sfx("success"); self.S.cfg["tour"] = True; self.S.save(); self.refresh_play()
         def shut(n=0):
             if not self.ob.winfo_exists(): return
@@ -1519,6 +1533,8 @@ class App(ctk.CTk):
     def make_shortcut(self):
         try:
             frozen = getattr(sys, "frozen", False)
+            if frozen and str(Path(sys.executable).resolve()).lower().startswith(str(Path(tempfile.gettempdir()).resolve()).lower()):
+                self.toast("Лаунчер запущен из временной папки (архива): распакуй его и запусти заново — тогда создастся ярлык", "⚠"); return
             self.S.data.mkdir(parents=True, exist_ok=True)
             ico = self.S.data / "icon.ico"; shutil.copy(BASE / "assets" / "icon.ico", ico); png = self.S.data / "icon.png"; shutil.copy(BASE / "assets" / "logo.png", png)
             if os.name == "nt":
@@ -1735,7 +1751,7 @@ class App(ctk.CTk):
             pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
             self.ui(lambda: (self.play_btn.configure(text="Игра запущена"), self.iconify() if S.cfg["hide"] else None))
             for line in pr.stdout: self.log(line.rstrip())
-            code = pr.wait(); inst["time"] = inst.get("time", 0) + int(time.time() - t_play); S.save(); AUDIO.resume(); self.forget_install(key, code); self.set_status(f"Игра закрыта (код {code})"); self.ui(self.refresh_info)
+            code = pr.wait(); inst["time"] = inst.get("time", 0) + int(time.time() - t_play); S.save(); AUDIO.resume(); self.forget_install(key, code); self.set_status(f"Игра закрыта (код {code})"); self.ui(self.refresh_info); ses = int(time.time() - t_play); self.ui(lambda: self.toast(("Сессия: " + (fmt_time(ses) if ses >= 60 else "меньше минуты")) + ("   •   игра завершилась с ошибкой" if code else ""), "⚠" if code else "⏱"))
         except Exception as e: self.set_status(f"ОШИБКА: {e}"); self.ui(lambda: self.show("log"))
         finally:
             self.busy = False; AUDIO.resume()

@@ -1,4 +1,4 @@
-# 🌸 Sakura Launcher 3.3
+# 🌸 Sakura Launcher 3.4
 
 Современный лаунчер для Minecraft: сборки на Vanilla / Fabric / Forge / Quilt, каталог модов Modrinth,
 галерея скриншотов и миры прямо в лаунчере, оффлайн-аккаунты, автоустановка Java.
